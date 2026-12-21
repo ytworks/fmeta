@@ -106,6 +106,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 
 ## Change Log
 
+### 2026-12-21 — [progress] R12, separate entry points and offline inference
+- What: Replaced the generic CLI command with apo-to-holo, holo-to-apo and binding. Forward Docker runs stage model assets without mounting the work directory before offline inference.
+- Why: The direction determines the inputs and whether to run Boltz-2.
+- Refs: PR #6, FM-D19, scripts/in_docker.sh, src/fmeta/cli.py.
+
 ### 2026-12-21 — [progress] R12, OPM production and ensemble selection trial
 - What: checked the 50,000 membrane frames and five exports (0.2103 nm mean Cα RMSD to input). Tested reweighted medoids, time windows and held-out replicas in all three cases. The product still ranks by full-system potential.
 - Why: test whether the five frames cover reproducible conformations. The trypsin replicas favored different groups in both directions. Equilibrium populations remain unverified.

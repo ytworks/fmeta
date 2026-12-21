@@ -17,13 +17,11 @@ by aligned sequences. Verify that the protonation state in the template is the
 one you intend to simulate. Leave 3PTB out of the inputs for later comparison.
 
 ```bash
-cache="$HOME/.cache/fmeta/boltz2"
-scripts/in_docker.sh --prepare-boltz "$cache"
-scripts/in_docker.sh --boltz "$cache" --gpus 0 fmeta auto \
+scripts/in_docker.sh --gpus 0 fmeta apo-to-holo \
     runs/structures/trypsin/apo-to-holo.yaml -o runs/structures/trypsin/work
 ```
 
-The separate model preparation step needs internet access. The inference
+The first invocation fetches pinned assets in a separate container with no work directory mount. The inference
 container mounts the cache read-only, has networking disabled and reads the
 local alignment. Its `work/boltz/` directory holds the prediction manifest and
 models. The aligned complex is in `work/inputs/protein.cif` and `ligand.sdf`.
@@ -33,7 +31,7 @@ For a cached image built before the Triton compiler was included, rebuild once
 and verify the runtime toolchain without inference or a GPU.
 
 ```bash
-scripts/in_docker.sh --build --boltz "$cache" /opt/boltz/bin/python docker/check_boltz.py
+scripts/in_docker.sh --build --boltz "$HOME/.cache/fmeta/boltz2" /opt/boltz/bin/python docker/check_boltz.py
 ```
 
 ## Trypsin without benzamidine, Holo to Apo
@@ -45,7 +43,7 @@ before removing it. No ligand force field, Apo reference or MSA is needed.
 
 ```bash
 cp examples/structures/trypsin/holo-to-apo.yaml runs/structures/reverse/
-scripts/in_docker.sh --offline --gpus 0 fmeta auto \
+scripts/in_docker.sh --offline --gpus 0 fmeta holo-to-apo \
     runs/structures/reverse/holo-to-apo.yaml -o runs/structures/reverse/work
 ```
 
@@ -60,7 +58,7 @@ Boltz-2 are needed for this direction.
 mkdir -p runs/structures/a2a
 cp examples/structures/a2a/holo-to-apo.yaml runs/structures/a2a/
 scripts/in_docker.sh python examples/a2a_theophylline/fetch.py runs/structures/a2a/download
-scripts/in_docker.sh --offline --gpus 0 fmeta auto \
+scripts/in_docker.sh --offline --gpus 0 fmeta holo-to-apo \
     runs/structures/a2a/holo-to-apo.yaml -o runs/structures/a2a/work
 ```
 

@@ -22,13 +22,9 @@ scripts/in_docker.sh fmeta init --task holo-to-apo --preset membrane runs/revers
 使う方向の YAML を編集します。入力パスは YAML からの相対パスです。Apo → Holo 用の MSA は手元で用意し、先頭の配列を FASTA に一致させます。複数鎖の指定方法とリガンドの選択方法は[設定リファレンス](docs/configuration.md#structure-generation)にあります。
 
 ```bash
-# Apo → Holo 用のモデルを初回のみ取得。入力ファイルはこのコンテナに渡さない
-cache="$HOME/.cache/fmeta/boltz2"
-scripts/in_docker.sh --prepare-boltz "$cache"
-
-# 使う方向を実行する。--boltz はモデルを読み取り専用でマウントし、通信を無効化する
-scripts/in_docker.sh --boltz "$cache" --gpus 0 fmeta auto runs/forward/task.yaml -o runs/forward/work
-scripts/in_docker.sh --offline --gpus 0 fmeta auto runs/reverse/task.yaml -o runs/reverse/work
+# Apo → Holo の初回は専用コンテナでモデルを取得。予測とMDはネットワークを無効化
+scripts/in_docker.sh --gpus 0 fmeta apo-to-holo runs/forward/task.yaml -o runs/forward/work
+scripts/in_docker.sh --gpus 0 fmeta holo-to-apo runs/reverse/task.yaml -o runs/reverse/work
 ```
 
 ### 出力の読み方
@@ -53,10 +49,10 @@ scripts/in_docker.sh --offline fmeta export runs/forward/work
 
 ```bash
 # 可溶性タンパク質
-fmeta auto --protein protein.pdb --ligand ligand.sdf -o run1
+fmeta binding --protein protein.pdb --ligand ligand.sdf -o run1
 
 # 膜タンパク質（GPCR など）: OpenMM の Modeller.addMembrane で POPC 膜に埋め込む
-fmeta auto --protein gpcr_oriented.pdb --ligand ligand.sdf --membrane POPC -o run1
+fmeta binding --protein gpcr_oriented.pdb --ligand ligand.sdf --membrane POPC -o run1
 ```
 
 2 つのファイルに対して、次の前処理を自動で行います（行った内容は `fmeta funnel` のレポートに出ます）。
@@ -74,7 +70,7 @@ docker build -t fmeta .       # 約 7.4 GB。OpenMM（CUDA）、NVIDIA cuPotenti
 
 # 入力ファイルのあるディレクトリで実行する。そこが /work にマウントされ、出力は自分の所有になる
 docker run --rm --gpus all --user "$(id -u):$(id -g)" -v "$PWD":/work fmeta \
-    auto --protein protein.pdb --ligand ligand.sdf -o run1
+    binding --protein protein.pdb --ligand ligand.sdf -o run1
 ```
 
 - イメージのエントリポイントは `fmeta` です。この README に出てくる `fmeta ...` のコマンドは、`docker run ... fmeta` の後ろに続けて書きます。`doctor` を付けると、使えるプラットフォームと同梱パッケージを確認できます。
@@ -153,7 +149,7 @@ fmeta analyze run1 --plot          # ΔG° と 95% 信頼区間、レプリカ�
 
 ### 入力
 
-必要なのはタンパク質の PDB（mmCIF も可）とリガンドの SDF（MOL、MOL2 も可）だけです。設定ファイルなしで `fmeta auto --protein … --ligand …` と実行でき、細かく指定したいときだけ設定ファイルを書きます（下の「設定ファイルと公式既定値」）。
+必要なのはタンパク質の PDB（mmCIF も可）とリガンドの SDF（MOL、MOL2 も可）だけです。設定ファイルなしで `fmeta binding --protein … --ligand …` と実行でき、細かく指定したいときだけ設定ファイルを書きます（下の「設定ファイルと公式既定値」）。
 
 - 取り除きたくない非タンパク質成分（金属イオンなど）は `system.keep_hetero: [ZN]` のように残基名で指定し、それを扱える力場ファイルを `system.forcefields` に加えます。残した成分は受容体の一部として扱います: 平衡化ではタンパク質と同じく位置拘束され、ファネルの自動配置と検査では障害物になり、箱の大きさにも数えられます（FM-D15）。結晶水を残すなら `system.keep_water: true`（残した水は拘束されません）。
 - リガンドの力場は `system.ligand_method` で選びます: `openff`（既定）、`gaff`、`xml`（自分の ffxml を `ligand_xml` に指定）。
@@ -473,14 +469,14 @@ run1/summary.json  summary.png
 | 機能 | 確認の方法 | 結果 |
 |---|---|---|
 | 力、バイアス、再開、周期セル、トイ系の ΔG°、OpenFF / GAFF、構築、平衡化、本計算、解析、膜の構築と実行 | GPU ゲート 18 項目（d4bbcc6、7386d28、1 回目のレビューの修正後の 4f976cb、2 回目の修正後の 7c731c5、最終のコード d4041f9） | 5 回ともすべて通過 |
-| 並列モード（複数の GPU で同時） | ゲート `replicas_parallel`。トリプシン 5 本を 5 枚で（8d1f10a）。`fmeta auto` の 2 本を 2 枚で | 通過。`docker stop` と再開も確認 |
+| 並列モード（複数の GPU で同時） | ゲート `replicas_parallel`。トリプシン 5 本を 5 枚で（8d1f10a）。旧一括コマンド の 2 本を 2 枚で | 通過。`docker stop` と再開も確認 |
 | 逐次モード（GPU 1 枚で順に） | ゲート `replicas_sequential`。トリプシンの example を `--mode sequential` で実行 | ゲートは通過。実系は 5 本 × 40 ns が終了コード 0 で終了。`docker stop` と再開を 2 回確認 |
 | 1 枚の GPU に複数本（`run.per_gpu`、NVIDIA MPS） | example とベンチマークの本計算すべて。1 枚に 4〜13 本 | 動作。88k 原子の系で 1 枚あたり合計 1283（4 本）、1620（8 本）、約 1600（13 本）ns/day |
 | バイアスを共有するウォーカー | ゲート `walkers`。トリプシンで 4 ウォーカー × 1 ns を 1 枚の GPU で | 通過。実系は 1 本あたり 424〜433 ns/day、各 1000 hill で終了 |
 | ウォーカーの停止と再開 | 上の実行を `docker stop` で止め、同じコマンドで再開 | 4 本とも 500 hill のチェックポイントに戻り、そこまでの `HILLS` は停止時と同一。最後まで実行 |
 | 終わった実行の延長（`--length-ns`） | 1 ns で終わった 2 本を 1.5 ns に延長 | `HILLS` の最初の 1003 行は延長前と同一。1503 行で終了 |
-| `fmeta auto`（YAML 1 つで最後まで） | トリプシンを `run: {length_ns: 1.0, replicas: 2, mode: parallel, gpus: [0, 1]}` で実行 | 構築、平衡化、2 本の同時実行、解析まで終了コード 0 |
-| 設定 YAML とプリセット | `fmeta init --preset soluble` と `--preset membrane`。上の `fmeta auto` はプリセットとの差分だけの YAML | 2 つとも書き出し。既にあるファイルは上書きせずに断る |
+| 旧一括コマンド（YAML 1 つで最後まで） | トリプシンを `run: {length_ns: 1.0, replicas: 2, mode: parallel, gpus: [0, 1]}` で実行 | 構築、平衡化、2 本の同時実行、解析まで終了コード 0 |
+| 設定 YAML とプリセット | `fmeta init --preset soluble` と `--preset membrane`。上の 旧一括コマンド はプリセットとの差分だけの YAML | 2 つとも書き出し。既にあるファイルは上書きせずに断る |
 | 入力の経路 | 3PTB で、`--complex` と `--ligand-resname`、`--protein` と `--ligand`（YAML なし）、GAFF（`system.ligand_method: gaff`）。A2A の入力で `--membrane POPC` | 72431、72431、72428 原子。膜つきは 221123 原子で、検証にエラーなし |
 | リガンドの ffxml（`--ligand-xml`） | ゲートの構築から本計算まではこの経路（テスト系のベンゼン）。コマンドのフラグはテスト | 通過 |
 | `fmeta analyze`（`--plot`、`--discard-ns`）と `fmeta status` | ウォーカーの実行と、延長した実行で | 終了コード 0。`result.json`、`fes.npz`、図を書き出し |

@@ -4,7 +4,7 @@
 #
 #   scripts/in_docker.sh pytest
 #   scripts/in_docker.sh --gpus 6,7 python scripts/gpu_gates.py --gpus 0,1
-#   scripts/in_docker.sh --gpus 0,1,2,3 --detach --name run1 fmeta auto ... -o runs/run1
+#   scripts/in_docker.sh --gpus 0,1,2,3 --detach --name run1 fmeta apo-to-holo task.yaml -o runs/run1
 #
 # Options (before the command):
 #   --gpus LIST      host GPU numbers (comma separated) or `all`; no GPU when omitted.
@@ -60,6 +60,26 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Only the forward command needs the isolated Boltz environment. The downloader
+# never sees the repository, the protein inputs, the GPU or the user's mounts.
+BOOTSTRAP=0
+if [[ ${1:-} == fmeta && -z "$FETCH_DIR" ]]; then
+    direction="${2:-}"
+    if [[ "$direction" == -v || "$direction" == --verbose ]]; then direction="${3:-}"; fi
+    case "$direction" in
+        apo-to-holo)
+            if [[ -z "$BOLTZ_DIR" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
+                BOLTZ_DIR="${FMETA_BOLTZ_CACHE:-$HOME/.cache/fmeta/boltz2}"
+                if [[ "$OFFLINE" -eq 0 ]]; then
+                    BOOTSTRAP=1
+                    mkdir -p "$BOLTZ_DIR"
+                fi
+            fi
+            OFFLINE=1 ;;
+        holo-to-apo) OFFLINE=1 ;;
+    esac
+fi
+
 LOCK_SHA256="$(sha256sum "$ROOT/conda-linux-64.lock" | cut -d' ' -f1)"
 TARGET=md
 BOLTZ_SHA256=""
@@ -82,6 +102,15 @@ fi
 if [[ -n "$BOLTZ_DIR" && "$(docker image inspect --format '{{index .Config.Labels "fmeta.boltz.sha256"}}' "$IMAGE")" != "$BOLTZ_SHA256" ]]; then
     echo "in_docker.sh: Boltz-2 lock mismatch, rebuild with --boltz DIR --build" >&2
     exit 2
+fi
+if [[ "$BOOTSTRAP" -eq 1 ]]; then
+    if [[ "$BOLTZ_DIR/" == "$ROOT/"* || "$ROOT/" == "$BOLTZ_DIR/"* ]]; then
+        echo "in_docker.sh: use a dedicated FMETA_BOLTZ_CACHE outside the repository" >&2
+        exit 2
+    fi
+    docker run --rm --user "$(id -u):$(id -g)" -v "$BOLTZ_DIR":/cache \
+        -v "$ROOT/docker/prepare_boltz.py":/prepare_boltz.py:ro --entrypoint /opt/conda/bin/python \
+        "$IMAGE" /prepare_boltz.py /cache >&2
 fi
 if [[ -n "$FETCH_DIR" ]]; then
     if [[ $# -gt 0 || "$OFFLINE" -eq 1 || -n "$GPUS" ]]; then

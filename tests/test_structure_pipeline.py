@@ -60,7 +60,7 @@ def _check_output(work, task, reference):
         assert rmsd == pytest.approx(row["rmsd_nm"], abs=1e-4)
 
 
-def test_apo_to_holo_auto_generates_aligned_proteins(inputs, tmp_path, monkeypatch):
+def test_apo_to_holo_generates_aligned_proteins(inputs, tmp_path, monkeypatch):
     protein, ligand = inputs
     sequence, _ = ca_chains(app.PDBFile(protein).topology)["A"]
     (tmp_path / "protein.fasta").write_text(f">A\n{sequence}\n")
@@ -73,7 +73,7 @@ def test_apo_to_holo_auto_generates_aligned_proteins(inputs, tmp_path, monkeypat
 
     monkeypatch.setattr("fmeta.system.boltz.predict_complex", fixed_prediction)
     work = tmp_path / "forward"
-    cli(["-v", "auto", _config(tmp_path, "apo-to-holo", source), "-o", str(work)])
+    cli(["-v", "apo-to-holo", _config(tmp_path, "apo-to-holo", source), "-o", str(work)])
     assert load_prepared(work).selection.ligand.size == 12
     assert "funnel" in load_run_metadata(work / "rep0")
     _check_output(work, "apo-to-holo", protein)
