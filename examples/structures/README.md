@@ -8,9 +8,13 @@ For the full defaults omit **both** `ensemble` and `run` from the short YAML
 files and invoke the directional command in a fresh output directory. This uses
 five 100 ns replicas with snapshots every 100 ps and up to five Boltz starts.
 
+See the [new 5 × 100 ns results](ensemble-production.md) for all three systems,
+the two trypsin comparisons on the same 13-residue pocket and the limitations
+of the selected ensembles.
+
 The [earlier production runs](production.md) and [selection comparison](selection.md)
 used a single prepared system and a different selection protocol. They do not
-validate the new defaults.
+by themselves establish the accuracy of the new defaults.
 
 ## Trypsin with benzamidine, Apo to Holo
 
@@ -132,6 +136,10 @@ against a crystal structure. Both pairs of time windows disagreed by more
 than 0.25 in total variation, and the second-half effective sample sizes
 were only 8.79 and 11.59. These short results do not establish convergence
 or measure a gain over the earlier 5 × 100 ns protocol.
+
+The short 5MZJ preparation contained 196,748 atoms with Na and 484 POPC
+molecules. All 100 frames were eligible and all six candidates passed.
+Offline re-export reproduced the PDB, CSV and JSON files for all three cases.
 
 ### Matched ordinary MD
 

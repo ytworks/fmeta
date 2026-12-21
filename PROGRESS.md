@@ -27,9 +27,9 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 
 ## Current Status
 
-R12 in draft PR #6. FM-D19 amended. Both GPU gates and both 1 ns trypsin
-workflows passed on 9e1e31f. Compared with the input, both directions increased
-the mean RMSD to the target. The new ensemble has no 5 × 100 ns results yet.
+R12 in draft PR #6. FM-D19 amended. Both GPU gates and the short and 5 × 100 ns
+ensemble workflows passed on 9e1e31f. All three are exploratory. Neither
+trypsin direction beat the input. See examples/structures/ensemble-production.md.
 Earlier GPU checks covered single-system energy ranking. Offline Boltz-2
 produced five 2PTN complexes. Both trypsin tasks and
 OPM 5MZJ with 484 POPC completed 5 × 100 ns with cuPotential. All 15 exports
@@ -105,6 +105,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   for CUDA 13.4 (FM-D13, fifth amendment).
 
 ## Change Log
+
+### 2026-12-22 — [progress] R12, three production ensembles
+- What: Ran 15 independent 100 ns replicas on 9e1e31f. All 15 exports passed stability checks and independent replay. Matched-site trypsin RMSDs decreased versus earlier exports, but none beat the input.
+- Why: Distinguish stability and small absolute deviations from movement toward the opposite crystal. Replica disagreement makes all three outputs exploratory.
+- Refs: PR #6, FM-D19, examples/structures/ensemble-production.md.
 
 ### 2026-12-21 — [progress] R12, GPU gates and short directional checks
 - What: All 20 gates passed with each back end on clean 9e1e31f. Real offline prediction and both trypsin directions ran on cuPotential, including 12 unbiased candidate checks each and matched ordinary MD.

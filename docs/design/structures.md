@@ -70,7 +70,7 @@ the coordinates before replacing any prior results.
 
 ### FM-D19 amendment — Independent starting models and local pocket observables
 
-Status: Accepted. [Short GPU checks](../../examples/structures/README.md#gpu-checks-of-the-ensemble-workflow) exercised the default workflows. Accuracy remains open.
+Status: Accepted. [Short GPU checks](../../examples/structures/README.md#gpu-checks-of-the-ensemble-workflow) exercised the default workflows. The [5 × 100 ns trials](../../examples/structures/ensemble-production.md) reduced mean deviations relative to earlier exports. Neither trypsin direction improved on the input. General accuracy remains open.
 
 The direction determines the command, inputs and model requirements. For forward
 ensembles, prepare the selected Boltz-2 models separately in confidence order
