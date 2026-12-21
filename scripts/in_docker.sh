@@ -27,7 +27,7 @@
 # files written under the repository belong to that user and a clean commit stays clean.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 IMAGE="${FMETA_IMAGE:-fmeta:dev}"
 export DOCKER_DEFAULT_PLATFORM=linux/amd64
 OFFLINE=0
@@ -87,7 +87,11 @@ if [[ -n "$BOLTZ_DIR" ]]; then
     TARGET=structures
     if [[ "$IMAGE" == fmeta:dev ]]; then IMAGE=fmeta:structures; fi
     BOLTZ_SHA256="$(sha256sum "$ROOT/docker/boltz.lock" | cut -d' ' -f1)"
-    BOLTZ_DIR="$(cd "$BOLTZ_DIR" && pwd)"
+    if [[ ! -d "$BOLTZ_DIR" ]]; then
+        echo "in_docker.sh: no offline model cache at $BOLTZ_DIR, use --prepare-boltz DIR" >&2
+        exit 2
+    fi
+    BOLTZ_DIR="$(cd "$BOLTZ_DIR" && pwd -P)"
 fi
 if [[ $BUILD -eq 1 ]] || ! docker image inspect "$IMAGE" > /dev/null 2>&1; then
     docker build --target "$TARGET" -t "$IMAGE" --build-arg LOCK_SHA256="$LOCK_SHA256" \

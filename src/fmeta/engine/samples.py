@@ -21,14 +21,18 @@ class Sample(NamedTuple):
     wall_kj_mol: float
 
     @classmethod
-    def columns(cls, pocket: bool):
-        cvs = ("d1_nm", "d2_nm") if pocket else ("s_nm", "rho_nm")
+    def columns(cls, pocket: bool, fields=None):
+        if pocket:
+            cvs = dict(d1="d1_nm", d2="d2_nm", contacts="contacts", water="water", chi1="chi1", rg="rg_nm")
+            cvs = tuple(cvs[name] for name in (fields or ("d1", "d2")))
+        else:
+            cvs = ("s_nm", "rho_nm")
         return (*cls._fields[:4], *cvs, "wall_kj_mol")
 
 
-def _rows(handle, n_frames, pocket):
+def _rows(handle, n_frames, pocket, fields):
     """Read the checkpointed prefix only, leaving the file positioned just after it."""
-    if handle.readline().rstrip() != ",".join(Sample.columns(pocket)):
+    if handle.readline().rstrip() != ",".join(Sample.columns(pocket, fields)):
         raise ValueError(f"{handle.name}: expected the energy log header")
     for index in range(1, n_frames + 1):
         line = handle.readline()
@@ -42,9 +46,9 @@ def _rows(handle, n_frames, pocket):
         yield row
 
 
-def read_samples(workdir, n_frames: int, pocket: bool = False):
+def read_samples(workdir, n_frames: int, pocket: bool = False, fields=None):
     with (Path(workdir) / "energies.csv").open() as handle:
-        yield from _rows(handle, n_frames, pocket)
+        yield from _rows(handle, n_frames, pocket, fields)
         if handle.read(1):
             raise ValueError(f"{handle.name}: energy rows beyond the checkpoint, resume the run first")
 
@@ -52,18 +56,18 @@ def read_samples(workdir, n_frames: int, pocket: bool = False):
 class FrameRecorder:
     """Keep energies.csv on the same checkpoint frame counter as traj.dcd."""
 
-    def __init__(self, workdir, resume_frames: int | None = None, pocket: bool = False):
+    def __init__(self, workdir, resume_frames: int | None = None, pocket: bool = False, fields=None):
         path = Path(workdir) / "energies.csv"
         self.n_frames = resume_frames or 0
         if self.n_frames:
             with path.open("r+") as handle:
-                for _ in _rows(handle, self.n_frames, pocket):
+                for _ in _rows(handle, self.n_frames, pocket, fields):
                     pass
                 handle.truncate(handle.tell())     # a crash may have left a partial last row
         self._handle = path.open("a" if self.n_frames else "w", newline="")
         self._writer = csv.writer(self._handle, lineterminator="\n")
         if not self.n_frames:
-            self._writer.writerow(Sample.columns(pocket))
+            self._writer.writerow(Sample.columns(pocket, fields))
 
     def record(self, state, step, time_ps, s, rho, wall) -> None:
         """Use the same OpenMM State as the DCD writer, with physical force groups selected."""

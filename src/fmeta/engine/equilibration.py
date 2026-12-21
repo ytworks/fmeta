@@ -71,6 +71,30 @@ def _clone(system: mm.System) -> mm.System:
     return mm.XmlSerializer.deserialize(mm.XmlSerializer.serialize(system))
 
 
+def _add_contact_restraints(system: mm.System, prepared: Prepared) -> None:
+    """Restrain only stretching beyond each predicted contact's tolerance.
+
+    Repulsion at short distances is left to the physical force field. The
+    contacts use whole-molecule distances like the funnel and share the
+    positional release schedule. Only the two equilibration clones get them.
+    """
+    contacts = prepared.meta.get("predicted_contacts")
+    if not contacts:
+        return
+    settings = prepared.meta["spec"]["ensemble"]
+    if not settings["contact_k"]:
+        return
+    force = mm.CustomBondForce("0.5*fm_posres_scale*fm_contact_k*max(0,r-rmax)^2")
+    force.setName("PredictedContactRestraint")
+    force.addGlobalParameter("fm_posres_scale", 1.0)
+    force.addGlobalParameter("fm_contact_k", settings["contact_k"])
+    force.addPerBondParameter("rmax")
+    force.setUsesPeriodicBoundaryConditions(False)
+    for i, j, distance in contacts:
+        force.addBond(i, j, [distance + settings["contact_tolerance_nm"]])
+    system.addForce(force)
+
+
 def _add_position_restraints(system: mm.System, prepared: Prepared, k: float) -> None:
     positions = prepared.positions
     selection = prepared.selection
@@ -84,6 +108,7 @@ def _add_position_restraints(system: mm.System, prepared: Prepared, k: float) ->
     for index in held:
         solute.addParticle(int(index), [k, *positions[index]])
     system.addForce(solute)
+    _add_contact_restraints(system, prepared)
     if prepared.membrane:
         # hold lipid heavy atoms in z only, so the bilayer can pack laterally
         lipid = mm.CustomExternalForce("0.5*fm_posres_scale*k*periodicdistance(x,y,z,x,y,z0)^2")

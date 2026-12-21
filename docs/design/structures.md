@@ -62,3 +62,28 @@ site definition, force field, atom order, bias settings and trajectory layout.
 The per-frame energy, CVs and DCD are checkpointed together. Export checks
 the replica and walker set, frame counts, step times and measured CVs against
 the coordinates before replacing any prior results.
+
+### FM-D19 amendment — Independent starting models and local pocket observables
+
+Status: Accepted for CPU testing, pending GPU validation.
+
+The direction determines the command, inputs and model requirements. For forward
+ensembles, prepare the selected Boltz-2 models separately in confidence order
+after one offline prediction. Each model has its own identity, topology, box,
+solvent, contact list and equilibration. Absolute potential energies across such
+systems cannot be pooled. During heating and release a weak flat-bottom distance
+restraint protects the closest predicted contact to each contacting residue.
+It scales with the positional restraints and vanishes before the free stage.
+Keep supported monatomic structural metals from the input in the simulation.
+Other cofactors still require explicit names and supported parameters.
+
+For reverse ensembles the two original widths remain available. The default
+combines mean smooth non-neighbour pocket contacts with water coordination
+per pocket residue. The alternative combines side-chain χ1 changes with Cα
+radius of gyration. Both use the existing bias grid and spline. Protein CVs
+remain nonperiodic. Only the local water observable uses periodic nonbonded
+distances, switched to zero by 0.5 nm within half the cell widths. A molecule
+crossing a box face must still contribute to the hydration shell, without bonding
+all water to the protein. This narrow exception does not affect the funnel.
+The test cases use explicit analytical references and finite differences.
+Sampling accuracy and GPU performance of the new pairs remain unverified.

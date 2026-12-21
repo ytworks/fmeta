@@ -10,6 +10,7 @@ import re
 import string
 import subprocess
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,7 @@ import openmm.unit as unit
 import yaml
 
 from .alignment import AMINO_CODES, ca_chains, check_fit_points, matched_ca, superposition
-from .inputs import _write_ligand_from_smiles, read_structure
+from .inputs import _write_ligand_from_smiles, read_structure, structural_metals
 from .selection import LIPID_RESIDUES, PROTEIN_RESIDUES, WATER_RESIDUES
 
 BOLTZ = "/opt/boltz/bin/boltz"
@@ -32,6 +33,12 @@ def _sha256(path: Path) -> str:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
             h.update(block)
     return h.hexdigest()
+
+
+@lru_cache(maxsize=12)
+def _asset_digest(path, device, inode, size, mtime_ns, ctime_ns):
+    """Hash each large, read-only model asset once across starts in this process."""
+    return _sha256(path)
 
 
 def _records(path):
@@ -122,7 +129,13 @@ def _model_cache():
     if missing:
         raise ValueError(f"offline Boltz-2 cache {cache} is missing {', '.join(missing)}. "
                          "Run scripts/in_docker.sh --prepare-boltz DIR, then use --boltz DIR.")
-    return cache, {name: _sha256(cache / name) for name in files}
+    digests = {}
+    for name in files:
+        path = cache / name
+        stat = path.stat()
+        digests[name] = _asset_digest(path, stat.st_dev, stat.st_ino, stat.st_size,
+                                      stat.st_mtime_ns, stat.st_ctime_ns)
+    return cache, digests
 
 
 def _run_boltz(directory, request, cache, seed, device):
@@ -166,7 +179,7 @@ def _models(directory):
     return models
 
 
-def _predict(workdir, request, settings, cache, device):
+def _cached_predictions(workdir, request, settings, cache, device):
     """Publish only complete predictions. Never let Boltz reuse intermediate files from another run."""
     digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     root = Path(workdir).resolve() / "boltz"
@@ -183,8 +196,16 @@ def _predict(workdir, request, settings, cache, device):
             models = _models(stage)
             (stage / "manifest.json").write_text(json.dumps(dict(settings=settings, models=models), indent=2))
             stage.rename(directory)
-    best = max(models, key=lambda item: item["confidence_score"])
-    return directory / best["path"], dict(**best, cache_key=digest, settings=settings)
+    # Keep the manifest in Boltz file order for compatibility. Ties retain that order.
+    ranked = sorted(models, key=lambda item: -item["confidence_score"])
+    return directory, [dict(**model, cache_key=digest, settings=settings) for model in ranked]
+
+
+def _predict(workdir, request, settings, cache, device, index):
+    if not 0 <= index < SAMPLES:
+        raise ValueError(f"model_index must be between 0 and {SAMPLES - 1}")
+    directory, models = _cached_predictions(workdir, request, settings, cache, device)
+    return directory / models[index]["path"], models[index]
 
 
 def _add_hetero(model, reference, xyz, keep_hetero):
@@ -209,8 +230,7 @@ def _add_hetero(model, reference, xyz, keep_hetero):
     return [dict(chain=r.chain.id.strip(), resname=r.name, resid=r.id, icode=r.insertionCode.strip()) for r in kept]
 
 
-def predict_complex(config, workdir, device=None) -> tuple[str, str, dict]:
-    """Generate one posed protein + ligand pair. The Apo structure is used only for the fit."""
+def _validated_inputs(config):
     source = config.input
     if not (source.protein and source.sequence and source.msa and source.ligand_smiles):
         raise ValueError("Apo input requires protein, sequence, local msa and ligand_smiles")
@@ -222,8 +242,12 @@ def predict_complex(config, workdir, device=None) -> tuple[str, str, dict]:
     reference, xyz = read_structure(source.protein)
     sequences = _sequences(source.sequence, reference)
     matches = matched_ca(sequences, reference)
-    target = xyz[[atom for _, _, atom in matches]]
-    check_fit_points(target)
+    check_fit_points(xyz[[atom for _, _, atom in matches]])
+    return molecule, reference, xyz, sequences, matches
+
+
+def _request(config, sequences):
+    source = config.input
     paths, msas = _local_msas(source.msa, sequences)
     cache, assets = _model_cache()
     ligand_id = next((c for c in "L" + string.ascii_uppercase if c not in sequences), "LIG")
@@ -232,7 +256,30 @@ def predict_complex(config, workdir, device=None) -> tuple[str, str, dict]:
     settings = dict(version=VERSION, seed=config.run.seed, diffusion_samples=SAMPLES, msa_sha256=msas,
                     model_sha256=assets, sequences=sequences, chain_order=list(sequences),
                     ligand_chain=ligand_id, smiles=source.ligand_smiles)
-    path, info = _predict(workdir, dict(version=1, sequences=entities), settings, cache, device)
+    return dict(version=1, sequences=entities), settings, cache
+
+
+def ranked_models(config, workdir, device=None) -> list[dict]:
+    """Populate the root cache once before preparing individual starts in confidence order."""
+    _, _, _, sequences, _ = _validated_inputs(config)
+    _, models = _cached_predictions(workdir, *_request(config, sequences), device)
+    return models
+
+
+def predict_complex(config, workdir, device=None) -> tuple[str, str, dict]:
+    """Place one ranked complex in the reference frame, writing only this start's inputs."""
+    source = config.input
+    molecule, reference, xyz, sequences, matches = _validated_inputs(config)
+    from rdkit import Chem
+
+    target = xyz[[atom for _, _, atom in matches]]
+    request, settings, cache = _request(config, sequences)
+    ligand_id = settings["ligand_chain"]
+    index = config.ensemble.model_index if config.ensemble else 0
+    root = Path(workdir)
+    if config.ensemble and root.parent.name == "starts" and root.name == f"model_{index:02d}":
+        root = root.parent.parent
+    path, info = _predict(root, request, settings, cache, device, index)
     topology, positions = read_structure(path)
     mobile = ca_chains(topology)
     if {key: seq for key, (seq, _) in mobile.items()} != sequences:
@@ -266,9 +313,12 @@ def predict_complex(config, workdir, device=None) -> tuple[str, str, dict]:
         posed.replace(ligand)
     model = app.Modeller(topology, aligned * unit.nanometer)
     model.delete(ligands)
-    kept = _add_hetero(model, reference, xyz, config.system.keep_hetero)
+    metals = structural_metals(reference) if config.ensemble and config.ensemble.keep_metals else []
+    kept = _add_hetero(model, reference, xyz, [*config.system.keep_hetero, *metals])
     with protein.open("w") as handle:
         app.PDBxFile.writeFile(model.topology, model.positions, handle, keepIds=True)
     metadata = dict(boltz=info, reference_sha256=_sha256(Path(source.protein)), matched_ca=len(indices),
                     rotation=rotation.tolist(), translation_nm=translation.tolist(), rmsd_nm=rmsd, kept_hetero=kept)
+    if metals:
+        metadata["structural_metals"] = metals
     return str(protein), str(ligand), metadata

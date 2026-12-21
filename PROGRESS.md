@@ -27,11 +27,11 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 
 ## Current Status
 
-R12 implemented in draft PR #6 (2026-12-21). FM-D19 accepted. CPU tests in the
+R12 in draft PR #6. FM-D19 amended. New CVs and restraints await GPU tests.
+Earlier CPU tests in the
 official image covered both structure pipelines, membrane placement and legacy
 binding and walker behaviour. GPU checks began after the previous task stopped
-with owner approval. Offline Boltz-2 produced five 2PTN complexes. The two
-trypsin runs resumed from binary checkpoints on copies. Both trypsin tasks and
+with owner approval. Offline Boltz-2 produced five 2PTN complexes. Both trypsin tasks and
 OPM 5MZJ with 484 POPC completed 5 × 100 ns with cuPotential. All 15 exports
 passed independent checks. The trypsin exports were farther from the target
 than the starting models. After BEN removal the pocket opened substantially.
@@ -105,6 +105,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   for CUDA 13.4 (FM-D13, fifth amendment).
 
 ## Change Log
+
+### 2026-12-21 — [progress] R12, multi-model inputs and pocket observables
+- What: Added offline model ranking, structural metal retention, temporary contact restraints and contact/water or torsion/radius CVs. Kept the original width CVs. New local solvent CV uses short periodic interactions.
+- Why: Use more starting poses and probe local rearrangements and hydration after ligand removal. Test the new forces in isolation before GPU validation.
+- Refs: PR #6, FM-D19, docs/design/structures.md, tests/test_adaptive_pocket.py, tests/test_structural_inputs.py.
 
 ### 2026-12-21 — [progress] R12, separate entry points and offline inference
 - What: Replaced the generic CLI command with apo-to-holo, holo-to-apo and binding. Forward Docker runs stage model assets without mounting the work directory before offline inference.

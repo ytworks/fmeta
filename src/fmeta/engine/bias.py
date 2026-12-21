@@ -17,14 +17,16 @@ The expression and the table are the same on every platform. The force that carr
 not, because the platforms differ in what is expensive (measurements: FM-D4 in
 ``docs/design/engine.md``):
 
-* GPU platforms: one ``CustomCentroidBondForce``, so that no ``CustomCVForce`` is part of a
+* GPU platforms, for funnels and pocket widths: one ``CustomCentroidBondForce``, so that no
+  ``CustomCVForce`` is part of a
   step (it costs about a fifth of the speed there). The CV values are read through a second
   force, a ``CustomCVForce`` with zero energy, whose force group a run leaves out of the
   forces the integrator uses (``exclude_probe``). The readout is not an energy parameter
   derivative of the bias force because the GPU platforms return zero energy and zero forces
   for a ``CustomCentroidBondForce`` that has both a tabulated function and a parameter
   derivative (OpenMM 8.6.1).
-* Reference and CPU: one ``CustomCVForce`` over the two CVs, which is the readout as well.
+* Reference and CPU, and CV pairs requiring distinct forces on any platform: one
+  ``CustomCVForce`` over the two CVs, which is the readout as well.
   There a ``CustomCentroidBondForce`` builds its whole expression again at every table
   update (about 0.8 s per hill, whatever the size of the table), while a ``CustomCVForce``
   replaces the table in place.
@@ -111,14 +113,15 @@ class GridBias(ABC):
     fields: tuple[str, str]
 
     @abstractmethod
-    def _cv_force(self, energy: str) -> mm.CustomCentroidBondForce:
-        """Construct a centroid force with the given energy expression in s and rho."""
+    def _cv_force(self, energy: str) -> mm.Force:
+        """Construct a force for s, rho, or (when supported) the joint lookup."""
 
     @abstractmethod
     def cv_metadata(self) -> dict:
         """The entries in run.yaml that identify the collective variables."""
 
-    def __init__(self, system: mm.System, settings: BiasSettings, grid: BiasGrid, platform: str):
+    def __init__(self, system: mm.System, settings: BiasSettings, grid: BiasGrid, platform: str,
+                 *, joint_gpu_force: bool = True):
         self.settings = settings
         self.grid = grid
         self._on_gpu = platform in GPU_PLATFORMS
@@ -126,7 +129,7 @@ class GridBias(ABC):
         g = self.grid
         self._table = mm.Discrete2DFunction(g.n_s + 3, g.n_rho + 3,
                                             spline_coefficients(g.values).ravel())
-        if self._on_gpu:
+        if self._on_gpu and joint_gpu_force:
             self.force = self._cv_force(_lookup(g))
             self._probe = mm.CustomCVForce("0")
             self._probe.setName(type(self).__name__.removesuffix("Bias") + "CVs")
@@ -136,7 +139,7 @@ class GridBias(ABC):
         self._probe.addCollectiveVariable("rho", self._cv_force("rho"))
         self.force.addTabulatedFunction("table", self._table)
         self.force.setName(type(self).__name__)
-        for force in [self.force] + [self._probe] * self._on_gpu:
+        for force in ([self.force] if self._probe is self.force else [self.force, self._probe]):
             force.setForceGroup(forces.free_force_group(system))
             system.addForce(force)
 

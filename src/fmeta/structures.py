@@ -18,7 +18,7 @@ import openmm.app as app
 import openmm.unit as unit
 
 from .config import Config
-from .engine.pocket import PocketCV
+from .engine.pocket import pocket_from_dict
 from .engine.runner import load_run_metadata
 from .engine.samples import read_samples
 from .engine.trajectory import read_dcd, subset_topology
@@ -62,8 +62,7 @@ def _trajectory_cvs(run, meta, atoms, funnel):
         return partial(compute_cvs, mapped)
     if run.get("pocket") != meta["pocket"]:
         raise ValueError("the run used different pocket groups from the prepared system")
-    pocket = PocketCV.from_dict(meta["pocket"])
-    return replace(pocket, groups=tuple(tuple(_indices(atoms, group)) for group in pocket.groups)).distances
+    return pocket_from_dict(meta["pocket"]).remap(atoms).evaluate
 
 
 def _samples(directory, run, selection, meta, protein, funnel):
@@ -81,12 +80,14 @@ def _samples(directory, run, selection, meta, protein, funnel):
     if funnel is not None:
         ligand = _indices(atoms, selection.heavy_atoms("ligand"))
         site = _indices(atoms, meta["pocket_atoms"])
-    rows = read_samples(directory, n_frames, pocket=funnel is None)
+    fields = pocket_from_dict(meta["pocket"]).fields if funnel is None else None
+    rows = read_samples(directory, n_frames, pocket=funnel is None, fields=fields)
     frames = read_dcd(directory / "traj.dcd", len(atoms), n_frames)
     for row, (xyz, box) in zip(rows, frames, strict=True):
         if row.step != row.frame * interval or not math.isclose(row.time_ps, row.step * run["timestep_ps"]):
             raise ValueError(f"{directory}: energy step or time disagrees with DCD frame {row.frame}")
-        if not np.allclose(cvs(xyz), (row.cv1, row.cv2), atol=CV_TOLERANCE_NM, rtol=0):
+        measured = cvs(xyz, box) if funnel is None else cvs(xyz)
+        if not np.allclose(measured, (row.cv1, row.cv2), atol=CV_TOLERANCE_NM, rtol=0):
             raise ValueError(f"{directory}: energy CVs disagree with DCD frame {row.frame}")
         eligible = funnel is None or _bound(row.cv1, funnel, xyz, box, ligand, site)
         yield row, xyz[positions] if eligible else None, box
@@ -147,7 +148,8 @@ def _write(directory, topology, fit, meta, best):
         name = f"rank_{rank:02d}.pdb"
         with (directory / name).open("w") as handle:
             app.PDBFile.writeFile(topology, aligned * unit.nanometer, handle, keepIds=True)
-        values = dict(zip(row.columns(pocket=meta["task"] == "holo-to-apo"), row, strict=True))
+        fields = pocket_from_dict(meta["pocket"]).fields if "pocket" in meta else None
+        values = dict(zip(row.columns(pocket=meta["task"] == "holo-to-apo", fields=fields), row, strict=True))
         ranking.append(dict(rank=rank, pdb=name, replica=replica, walker=walker, **values, rmsd_nm=rmsd))
     with (directory / "ranking.csv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(ranking[0]))

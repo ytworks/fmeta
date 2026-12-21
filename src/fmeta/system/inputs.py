@@ -43,6 +43,26 @@ def read_structure(path) -> tuple[app.Topology, np.ndarray]:
     return structure.topology, _nm(structure.positions)
 
 
+def structural_metals(topology: app.Topology) -> list[str]:
+    """Names of isolated divalent ion residues supported by the default force field.
+
+    Check both the element and the entire residue to exclude protein Cα atoms
+    and metal-containing cofactors. Salt ions and metals needing an explicit
+    oxidation state or bonded model remain opt-in via system.keep_hetero.
+    """
+    aliases = {"Ca": {"CA", "CA2+", "CAL"}, "Mg": {"MG", "MG2+", "MG2"},
+               "Mn": {"MN"}, "Zn": {"ZN", "ZN2"}}
+    names = set()
+    for residue in topology.residues():
+        atoms = list(residue.atoms())
+        if len(atoms) != 1:
+            continue
+        name = residue.name.strip().upper()
+        if atoms[0].element and name in aliases.get(atoms[0].element.symbol, ()):
+            names.add(name)
+    return sorted(names)
+
+
 def _ligand_topology(elements, bonds, resname: str) -> app.Topology:
     topology = app.Topology()
     residue = topology.addResidue(resname, topology.addChain("L"))

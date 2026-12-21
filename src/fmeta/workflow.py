@@ -34,7 +34,7 @@ from .engine.backend import build, recorded, resolve, settle
 from .engine.bias import FunnelBias
 from .engine.equilibration import equilibrate
 from .engine.platform import GPU_PLATFORMS, device_record, resolve_devices, select_platform, visible_gpus
-from .engine.pocket import PocketBias, PocketCV
+from .engine.pocket import PocketBias, pocket_from_dict
 from .engine.runner import (
     MetadynamicsRun,
     RunSettings,
@@ -184,8 +184,11 @@ def equilibrate_stage(config: Config, workdir, device: Optional[int] = None) -> 
     else:
         if not np.isfinite(positions).all() or not np.isfinite(box).all():
             raise ValueError("non-finite equilibrated positions or box")
-        pocket = PocketCV.from_dict(prepared.meta["pocket"])
-        summary["pocket_distances_nm"] = pocket.distances(positions)
+        pocket = pocket_from_dict(prepared.meta["pocket"])
+        values = pocket.evaluate(positions, box)
+        summary["pocket_cvs"] = dict(zip(pocket.fields, values, strict=True))
+        if pocket.kind == "widths":
+            summary["pocket_distances_nm"] = values
     state = mm.XmlSerializer.serialize(result.state).encode()
     if config.task != "binding":
         summary["state_sha256"] = hashlib.sha256(state).hexdigest()
@@ -242,7 +245,7 @@ def _run(config: Config, workdir: Path, directory: Path, replica: int, device: O
     gpus_before = visible_gpus() if run_cfg.platform == "auto" or run_cfg.platform in GPU_PLATFORMS else None
     platform, properties = select_platform(run_cfg.platform, run_cfg.precision, device)
     if prepared.funnel is None:
-        pocket = PocketCV.from_dict(prepared.meta["pocket"])
+        pocket = pocket_from_dict(prepared.meta["pocket"])
         bias = PocketBias(system, pocket, config.metad, platform=platform.getName())
     else:
         bias = FunnelBias(system, prepared.funnel, config.metad, platform=platform.getName())

@@ -1,6 +1,7 @@
 """Offline fixtures for the Boltz-2 interface. No model or GPU is needed."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -52,8 +53,11 @@ def _prediction(inputs, tmp_path, monkeypatch):
         out = directory / "boltz_results_complex" / "predictions" / "complex"
         out.mkdir(parents=True)
         for i, score in enumerate((0.1, 0.6, 0.9, 0.3, 0.5)):
+            # Distinguish source structures even after fitting to the protein.
+            sample = rotated.copy()
+            sample[-6:, 2] += (i - 2) * 0.01
             with (out / f"complex_model_{i}.cif").open("w") as handle:
-                app.PDBxFile.writeFile(model.topology, rotated * unit.nanometer, handle, keepIds=True)
+                app.PDBxFile.writeFile(model.topology, sample * unit.nanometer, handle, keepIds=True)
             (out / f"confidence_complex_model_{i}.json").write_text(json.dumps(dict(confidence_score=score)))
 
     monkeypatch.setattr(boltz.subprocess, "run", run)
@@ -88,6 +92,28 @@ def test_offline_prediction_aligns_ligand_and_protein_together(inputs, predictio
     msa.write_text(msa.read_text().split(">another")[0])
     with pytest.raises(ValueError, match="manifest"):
         boltz.predict_complex(config, work)
+
+
+def test_starts_use_distinct_ranked_models_from_one_prediction(prediction, tmp_path):
+    legacy, calls = prediction
+    config = Config.from_dict({**legacy.to_dict(), "run": {}, "ensemble": {"model_index": 0}})
+    work = tmp_path / "work"
+    models = boltz.ranked_models(config, work, device=1)
+    assert [m["model"] for m in models] == [2, 1, 4, 3, 0]
+    heights = []
+    for rank, model in enumerate(models):
+        start = work / "starts" / f"model_{rank:02d}"
+        config.ensemble = replace(config.ensemble, model_index=rank)
+        _, sdf, info = boltz.predict_complex(config, start, device=1)
+        assert info["boltz"] == model and not (start / "boltz").exists()
+        heights.append(read_ligand(sdf)[1][:6, 2].mean())
+    assert heights - np.mean(heights) == pytest.approx([0, -0.01, 0.02, 0.01, -0.02], abs=1e-4)
+    assert len(calls) == 1
+
+    # A changed checkpoint must invalidate the root cache even within the process.
+    (tmp_path / "cache" / "boltz2_conf.ckpt").write_bytes(b"changed model")
+    assert boltz.ranked_models(config, work, device=1)[0]["cache_key"] != models[0]["cache_key"]
+    assert len(calls) == 2
 
 
 def test_missing_boltz_executable_explains_how_to_run(prediction, tmp_path, monkeypatch):
@@ -156,10 +182,10 @@ def test_opm_hetero_are_added_only_when_selected_in_the_reference_frame(predicti
     model = app.Modeller(topology, xyz * unit.nanometer)
     extras = app.Topology()
     chain = extras.addChain("A")
-    for name, element in (("NA", "Na"), ("DUM", "O"), ("POP", "C"), ("CL", "Cl")):
+    for name, element in (("NA", "Na"), ("DUM", "O"), ("POP", "C"), ("CL", "Cl"), ("CA", "Ca")):
         extras.addAtom(name, app.Element.getBySymbol(element), extras.addResidue(name, chain))
     ion = [1.25, 2.5, 0.33]
-    coords = np.array([ion, [0, 0, 1.5], [0.5, 0, 0], [0, 1.1, 3.]])
+    coords = np.array([ion, [0, 0, 1.5], [0.5, 0, 0], [0, 1.1, 3.], [0.1, 1.2, 0.3]])
     model.add(extras, coords * unit.nanometer)
     path = tmp_path / "opm.pdb"
     with path.open("w") as handle:
@@ -172,6 +198,11 @@ def test_opm_hetero_are_added_only_when_selected_in_the_reference_frame(predicti
     assert list(result.residues())[-1].name.upper() == "NA"
     assert positions[-1] == pytest.approx(ion)
     assert [r["resname"].upper() for r in info["kept_hetero"]] == ["NA"]
+
+    config = Config.from_dict({**config.to_dict(), "run": {}, "ensemble": {"keep_metals": True}})
+    protein, _, info = boltz.predict_complex(config, tmp_path, device=1)
+    assert [r["resname"].upper() for r in info["kept_hetero"]] == ["NA", "CA"]
+    assert read_structure(protein)[1][-1] == pytest.approx(coords[-1])
 
 
 def test_paired_alignment_by_chain(tmp_path):

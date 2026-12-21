@@ -29,7 +29,10 @@ recorded in `docs/design/` and `PROGRESS.md`, with its reason.
 
 - The bias lookup is clamped to the grid. An OpenMM tabulated function is zero outside its
   range, so an unclamped bias vanishes the moment a CV overshoots the grid.
-- CV forces (CVs, walls, bias) never use periodic boundaries. OpenMM's periodic wrap of a
+- Funnel CVs, walls and protein internal coordinates never use periodic boundaries.
+  The local solvent coordination CV in FM-D19 alone uses periodic water contacts, with
+  a smooth 0.5 nm cutoff strictly below half each cell width. Water molecules move
+  independently across cell boundaries. OpenMM's periodic wrap of a
   displacement is the nearest image only within half of `a.x`, `b.y` and `c.z` (0.354 L along z
   in the rhombic dodecahedron); beyond that the CVs jumped to another image and 5 of 40 short
   GPU runs ended in NaN. The complex stays in one piece because the centroid forces make the

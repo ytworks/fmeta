@@ -81,6 +81,10 @@ class MetadynamicsRun:
         structures = task in ("apo-to-holo", "holo-to-apo")
         if structures and self.settings.trajectory_hills <= 0:
             raise ValueError("structure generation needs a trajectory interval of at least one hill")
+        if task == "holo-to-apo" and self.settings.trajectory_atoms is not None:
+            # Fail before a restart can truncate anything. A hydration CV cannot
+            # be independently checked against a protein-only DCD.
+            bias.pocket.remap(np.sort(self.settings.trajectory_atoms))
         self.dt = simulation.integrator.getStepSize().value_in_unit(unit.picosecond)
         bias.check_platform(simulation.context)
         bias.exclude_probe(simulation.integrator)
@@ -110,7 +114,8 @@ class MetadynamicsRun:
                     check_same_run(Path(other.path).parent, metadata)
         n_frames = self._restore() if resume else None
         if structures:
-            self._samples = FrameRecorder(self.workdir, resume_frames=n_frames, pocket=task == "holo-to-apo")
+            self._samples = FrameRecorder(self.workdir, resume_frames=n_frames, pocket=task == "holo-to-apo",
+                                          fields=bias.fields)
         if not resume:
             # A fresh run counts steps from zero, whatever equilibration came before.
             simulation.context.setStepCount(0)

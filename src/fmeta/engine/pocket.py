@@ -1,7 +1,7 @@
-"""Ligand-free metadynamics on two widths of the binding pocket.
+"""Ligand-free metadynamics on a pair of binding-pocket observables.
 
 The input holo pose defines the pocket. Principal axes are used only once to choose
-two pairs of opposing groups. The actual CVs are distances between equal-weight Cα
+two pairs of opposing groups for widths. Those CVs are distances between equal-weight Cα
 centroids, so rigid translation and rotation do not affect the bias. No ligand, fixed
 spatial reference, wall or per-step alignment is needed.
 """
@@ -14,6 +14,7 @@ from typing import Optional, Sequence
 import numpy as np
 import openmm as mm
 
+from .adaptive_pocket import ContactsWaterCV, TorsionRgCV, map_atoms
 from .bias import GridBias
 from .grid import BiasGrid, BiasSettings
 
@@ -55,6 +56,13 @@ class PocketCV:
 
     groups: tuple[tuple[int, ...], ...]
     reference_nm: tuple[float, float]
+    kind = "widths"
+    fields = ("d1", "d2")
+    water_oxygens = ()
+
+    @property
+    def reference(self):
+        return self.reference_nm
 
     def __post_init__(self):
         if len(self.groups) != 4:
@@ -91,6 +99,12 @@ class PocketCV:
         """Evaluate the widths on whole protein coordinates in nm."""
         return _distances(self.groups, np.asarray(positions, dtype=float))
 
+    def evaluate(self, positions, box=None):
+        return self.distances(positions)
+
+    def remap(self, saved_atoms):
+        return replace(self, groups=tuple(map_atoms(saved_atoms, group) for group in self.groups))
+
     def to_dict(self) -> dict:
         return dict(groups=[list(group) for group in self.groups], reference_nm=list(self.reference_nm))
 
@@ -109,23 +123,55 @@ class PocketCV:
         return BiasGrid.from_bounds(low, high, top, replace(settings, reflect=False))
 
 
+Pocket = PocketCV | ContactsWaterCV | TorsionRgCV
+
+
+def pocket_from_dict(data: dict) -> Pocket:
+    """Load a frozen CV pair, including the original untagged width metadata."""
+    kind = data.get("kind", "widths")
+    if kind == "widths":
+        return PocketCV.from_dict(data)
+    if kind == "contacts-water":
+        return ContactsWaterCV.from_dict(data)
+    if kind == "torsion-rg":
+        return TorsionRgCV.from_dict(data)
+    raise ValueError(f"unknown pocket CV pair: {kind}")
+
+
+def build_pocket_cv(kind, topology, positions, box, ca_atoms, water_oxygens=(), groups=None) -> Pocket:
+    """Freeze the atom identities once, after the final solvation and membrane steps."""
+    if kind == "widths":
+        return PocketCV.from_positions(positions, ca_atoms, groups)
+    if groups is not None:
+        raise ValueError("input.pocket_groups can only be used with pocket widths")
+    ca = _indices(ca_atoms)
+    if kind == "contacts-water":
+        return ContactsWaterCV.from_structure(topology, positions, box, ca, water_oxygens)
+    if kind == "torsion-rg":
+        return TorsionRgCV.from_structure(topology, positions, ca)
+    raise ValueError(f"unknown pocket CV pair: {kind}")
+
+
 class PocketBias(GridBias):
-    """Well-tempered metadynamics on two pocket widths, using the shared spline engine."""
+    """Well-tempered metadynamics on two pocket observables, using the shared spline engine."""
 
-    fields = ("d1", "d2")
-
-    def __init__(self, system: mm.System, pocket: PocketCV, settings: BiasSettings,
+    def __init__(self, system: mm.System, pocket: Pocket, settings: BiasSettings,
                  grid: Optional[BiasGrid] = None, platform: str = "Reference"):
         self.pocket = pocket
+        self.fields = pocket.fields
+        self._n_atoms = system.getNumParticles()
         if settings.bias_factor is None:
             raise ValueError("pocket sampling requires well-tempered metadynamics")
         if grid is None:
             grid = pocket.grid(settings)
         if grid.reflect:
             raise ValueError("a pocket grid cannot mirror hills at the funnel axis")
-        super().__init__(system, replace(settings, reflect=False), grid, platform)
+        super().__init__(system, replace(settings, reflect=False), grid, platform,
+                         joint_gpu_force=isinstance(pocket, PocketCV))
 
-    def _cv_force(self, energy: str) -> mm.CustomCentroidBondForce:
+    def _cv_force(self, energy: str) -> mm.Force:
+        if not isinstance(self.pocket, PocketCV):
+            return self.pocket.force(energy, self._n_atoms)
         force = mm.CustomCentroidBondForce(4, f"{energy}; s = distance(g1,g2); rho = distance(g3,g4)")
         for group in self.pocket.groups:
             force.addGroup(group, [1.0] * len(group))

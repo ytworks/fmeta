@@ -9,6 +9,7 @@ reasons for the values are in ``docs/configuration.md`` (FM-D16).
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -98,6 +99,46 @@ class RunConfig:
 
 
 @dataclass
+class EnsembleSettings:
+    """Options shared by pilot dynamics, sampling and independent stability checks."""
+
+    models: int = 5
+    model_index: int = 0                   # assigned inside a multi-start job
+    keep_metals: bool = True
+    contact_k: float = 250.0
+    contact_tolerance_nm: float = 0.05
+    pocket_cv: str = "contacts-water"
+    pilot_ps: float = 100.0
+    adapt_bias: bool = True
+    candidates: int = 10
+    validation_ps: float = 100.0
+    validation_repeats: int = 2
+    min_contact_fraction: float = 0.3
+    min_retention: float = 0.7
+    max_pocket_drift_nm: float = 0.25
+    max_pose_drift_nm: float = 0.3
+
+    def __post_init__(self):
+        for key, lo, hi in [("models", 1, 5), ("model_index", 0, 4), ("candidates", 5, 100),
+                            ("validation_repeats", 1, 100)]:
+            value = getattr(self, key)
+            if type(value) is not int or not lo <= value <= hi:
+                raise ValueError(f"ensemble.{key} must be an integer in [{lo}, {hi}]")
+        for key in ("keep_metals", "adapt_bias"):
+            if type(getattr(self, key)) is not bool:
+                raise ValueError(f"ensemble.{key} must be true or false")
+        for key in ("contact_k", "contact_tolerance_nm", "pilot_ps", "validation_ps",
+                    "min_contact_fraction", "min_retention", "max_pocket_drift_nm", "max_pose_drift_nm"):
+            value = getattr(self, key)
+            if (type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                    or (value == 0 and key not in ("contact_k", "contact_tolerance_nm"))
+                    or (key in ("min_retention", "min_contact_fraction") and value > 1)):
+                raise ValueError(f"invalid ensemble.{key}")
+        if self.pocket_cv not in ("widths", "contacts-water", "torsion-rg"):
+            raise ValueError("ensemble.pocket_cv must be widths, contacts-water or torsion-rg")
+
+
+@dataclass
 class Config:
     input: InputConfig = field(default_factory=InputConfig)
     system: SystemSettings = field(default_factory=SystemSettings)
@@ -108,10 +149,21 @@ class Config:
     equilibration: EquilibrationSettings = field(default_factory=EquilibrationSettings)
     run: RunConfig = field(default_factory=RunConfig)
     task: str = "binding"
+    ensemble: Optional[EnsembleSettings] = None
+    evaluation: Optional[str] = None       # held-out structure, opened only after selection
 
     def __post_init__(self):
         if self.task not in TASKS:
             raise ValueError(f"task must be one of {TASKS}")
+        if self.ensemble is not None:
+            if self.task == "binding" or self.run.walkers != 1 or self.metad.bias_factor is None:
+                raise ValueError("ensemble requires a structure task and independent WT replicas (walkers: 1)")
+            if self.input.pocket_groups and self.ensemble.pocket_cv != "widths":
+                raise ValueError("manual pocket_groups require ensemble.pocket_cv: widths")
+            if self.run.trajectory_solute_only:
+                raise ValueError("unbiased validation requires full trajectories (trajectory_solute_only: false)")
+        if self.evaluation is not None and (not self.ensemble or not isinstance(self.evaluation, str)):
+            raise ValueError("evaluation requires an ensemble task and a target structure path")
         self.metad.temperature = self.system.temperature     # one temperature for everything
         dt = self.run.timestep_fs / 1000.0
         self.metad.pace = max(1, round(self.run.pace_ps / dt))
@@ -139,6 +191,21 @@ class Config:
     @classmethod
     def from_dict(cls, data: dict, base_dir=None) -> "Config":
         data = dict(data or {})
+        options = data.get("ensemble")
+        if options is not None and options is not False:
+            if options is True:
+                options = {}
+            if not isinstance(options, dict):
+                raise ValueError("ensemble must be true, false or a mapping")
+            options = dict(options)
+            data["run"] = {"trajectory_solute_only": False, **(data.get("run") or {})}
+            if data.get("task") == "holo-to-apo":
+                if (data.get("input") or {}).get("pocket_groups"):
+                    options.setdefault("pocket_cv", "widths")
+                kind = options.get("pocket_cv", "contacts-water")
+                if kind != "widths":
+                    data["metad"] = {"sigma_s": 0.03, "sigma_rho": 0.2 if kind == "contacts-water" else 0.03,
+                                     **(data.get("metad") or {})}
         if data.get("task") == "holo-to-apo":
             # Override the funnel defaults before applying a preset. Explicit settings still win.
             data["metad"] = dict({"reflect": False, "bias_factor": 12.0, "height": 1.0,
@@ -166,6 +233,8 @@ class Config:
         metad.pop("pace", None)              # derived from run.pace_ps
         config = cls(
             task=data.get("task", "binding"),
+            ensemble=build(EnsembleSettings, options) if isinstance(options, dict) else None,
+            evaluation=data.get("evaluation"),
             input=build(InputConfig, data.get("input")),
             system=build(SystemSettings, data.get("system")),
             membrane=None if membrane in (None, False) else build(MembraneSettings, membrane),
@@ -184,6 +253,7 @@ class Config:
         def absolute(value):
             return None if value is None else str((base / value).resolve())
         self.input.protein = absolute(self.input.protein)
+        self.evaluation = absolute(self.evaluation)
         self.input.ligand = absolute(self.input.ligand)
         self.input.complex = absolute(self.input.complex)
         self.input.sequence = absolute(self.input.sequence)
@@ -203,6 +273,9 @@ class Config:
 
     def to_dict(self) -> dict:
         data = dataclasses.asdict(self)
+        for key in ("ensemble", "evaluation"):
+            if data[key] is None:
+                del data[key]
         if self.task == "binding":
             # Keep old saved presets and benchmark configurations stable.
             del data["task"]
