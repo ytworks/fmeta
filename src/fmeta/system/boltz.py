@@ -95,9 +95,15 @@ def _local_msas(msa, sequences):
         rows = _rows(path)
         if next(rows, None) != seq:
             raise ValueError(f"the first MSA row of {path} must match the FASTA sequence for chain {chain!r}")
+        aligned = False
         for i, row in enumerate(rows, 2):
-            if not re.fullmatch("[A-Za-z-]+", row) or len(re.sub("[a-z]", "", row)) != len(seq):
+            columns = re.sub("[a-z]", "", row)
+            if not re.fullmatch("[A-Z-]+", columns) or len(columns) != len(seq):
                 raise ValueError(f"invalid MSA sequence {i} in {path}")
+            if columns.strip("-"):
+                aligned = True
+        if not aligned:
+            raise ValueError(f"{path} needs at least one aligned sequence beyond the query")
         digests[chain] = _sha256(path)
         first = by_sequence.setdefault(seq, chain)
         if digests[first] != digests[chain]:
@@ -114,7 +120,8 @@ def _model_cache():
     if not (cache / "mols").is_dir() or not any((cache / "mols").iterdir()):
         missing.append("mols/")
     if missing:
-        raise ValueError(f"offline Boltz-2 cache {cache} is missing {', '.join(missing)}")
+        raise ValueError(f"offline Boltz-2 cache {cache} is missing {', '.join(missing)}. "
+                         "Run scripts/in_docker.sh --prepare-boltz DIR, then use --boltz DIR.")
     return cache, {name: _sha256(cache / name) for name in files}
 
 
@@ -129,11 +136,15 @@ def _run_boltz(directory, request, cache, seed, device):
         if mask is not None and device >= len(mask.split(",")):
             raise ValueError(f"Boltz device {device} is outside CUDA_VISIBLE_DEVICES")
         env["CUDA_VISIBLE_DEVICES"] = str(device) if mask is None else mask.split(",")[device]
+    # Keep this single target in-process. Its feature tensors can exceed Docker's
+    # shared memory limit when a separate PyTorch DataLoader worker transfers them.
     command = [BOLTZ, "predict", str(query), "--model", "boltz2", "--cache", str(cache),
                "--out_dir", str(directory), "--output_format", "mmcif", "--diffusion_samples", str(SAMPLES),
-               "--seed", str(seed), "--devices", "1", "--accelerator", "gpu"]
+               "--seed", str(seed), "--devices", "1", "--accelerator", "gpu", "--num_workers", "0"]
     try:
         subprocess.run(command, check=True, env=env)
+    except FileNotFoundError as error:
+        raise RuntimeError(f"missing {BOLTZ}. Use scripts/in_docker.sh --boltz DIR with the model cache.") from error
     except subprocess.CalledProcessError as error:
         raise RuntimeError(f"Boltz-2 prediction failed with exit status {error.returncode}") from error
 
@@ -237,8 +248,22 @@ def predict_complex(config, workdir, device=None) -> tuple[str, str, dict]:
     out.mkdir(parents=True, exist_ok=True)
     protein, ligand = out / "protein.cif", out / "ligand.sdf"
     atoms = list(ligands[0].atoms())
-    _write_ligand_from_smiles(ligand, config.system.ligand_resname, [a.element.symbol for a in atoms],
-                              aligned[[a.index for a in atoms]], source.ligand_smiles)
+    with tempfile.TemporaryDirectory(dir=out) as stage:
+        posed = Path(stage) / "ligand.sdf"
+        _write_ligand_from_smiles(posed, config.system.ligand_resname, [a.element.symbol for a in atoms],
+                                  aligned[[a.index for a in atoms]], source.ligand_smiles)
+        # The template assigns bond orders. Verify any stereochemistry specified
+        # by the user against the actual 3D geometry sent to the force field.
+        pose = Chem.MolFromMolFile(str(posed), removeHs=False)
+        if pose is None:
+            raise ValueError("could not read the Boltz-2 ligand pose")
+        # SDF's unspecified double-bond marker would otherwise block 3D assignment.
+        Chem.RemoveStereochemistry(pose)
+        Chem.AssignStereochemistryFrom3D(pose, replaceExistingTags=True)
+        if not pose.HasSubstructMatch(molecule, useChirality=True):
+            raise ValueError("Boltz-2 ligand stereochemistry does not match ligand_smiles")
+        posed.write_text(Chem.MolToMolBlock(pose) + "$$$$\n")
+        posed.replace(ligand)
     model = app.Modeller(topology, aligned * unit.nanometer)
     model.delete(ligands)
     kept = _add_hetero(model, reference, xyz, config.system.keep_hetero)

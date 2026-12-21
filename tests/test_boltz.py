@@ -8,6 +8,7 @@ import openmm.app as app
 import openmm.unit as unit
 import pytest
 import yaml
+from fixtures import BENZENE_XML, write_membrane_inputs
 
 from fmeta.config import Config
 from fmeta.system import boltz
@@ -17,6 +18,10 @@ from fmeta.system.inputs import read_ligand, read_structure
 
 @pytest.fixture
 def prediction(inputs, tmp_path, monkeypatch):
+    return _prediction(inputs, tmp_path, monkeypatch)
+
+
+def _prediction(inputs, tmp_path, monkeypatch):
     """Write rigidly moved models in the layout of the Boltz-2 writer."""
     pytest.importorskip("rdkit")
     cache = tmp_path / "cache"
@@ -62,6 +67,7 @@ def test_offline_prediction_aligns_ligand_and_protein_together(inputs, predictio
     assert info["boltz"]["model"] == 2
     command, query, device = calls[0]
     assert device == "9" and "--use_msa_server" not in command
+    assert command[command.index("--num_workers") + 1] == "0"
     assert query["sequences"][0]["protein"]["msa"] == config.input.msa
     assert query["sequences"][1]["ligand"]["smiles"] == config.input.ligand_smiles
     reference, positions = read_structure(inputs[0])
@@ -73,7 +79,7 @@ def test_offline_prediction_aligns_ligand_and_protein_together(inputs, predictio
     assert boltz.predict_complex(config, work, device=1)[2] == info
     assert len(calls) == 1
     with Path(config.input.msa).open("a") as handle:
-        handle.write(">another\n" + "-" * 35 + "\n")
+        handle.write(">another\n" + "A" + "-" * 34 + "\n")
     boltz.predict_complex(config, work, device=1)
     assert len(calls) == 2
     cached = work / "boltz" / info["boltz"]["cache_key"] / info["boltz"]["path"]
@@ -82,6 +88,51 @@ def test_offline_prediction_aligns_ligand_and_protein_together(inputs, predictio
     msa.write_text(msa.read_text().split(">another")[0])
     with pytest.raises(ValueError, match="manifest"):
         boltz.predict_complex(config, work)
+
+
+def test_missing_boltz_executable_explains_how_to_run(prediction, tmp_path, monkeypatch):
+    config, _ = prediction
+
+    def missing(*args, **kwargs):
+        raise FileNotFoundError(boltz.BOLTZ)
+
+    monkeypatch.setattr(boltz.subprocess, "run", missing)
+    with pytest.raises(RuntimeError, match="--boltz DIR"):
+        boltz.predict_complex(config, tmp_path)
+
+
+@pytest.mark.parametrize("correct, opposite, unspecified", [
+    ("F[C@](Cl)(Br)I", "F[C@@](Cl)(Br)I", "FC(Cl)(Br)I"),
+    ("F/C=C/F", "F/C=C\\F", "FC=CF"),
+])
+def test_pose_must_match_only_explicit_smiles_stereo(prediction, tmp_path, monkeypatch,
+                                                     correct, opposite, unspecified):
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    config, _ = prediction
+    molecule = Chem.AddHs(Chem.MolFromSmiles(correct))
+    assert AllChem.EmbedMolecule(molecule, randomSeed=9) == 0
+    molecule = Chem.RemoveHs(molecule)
+    protein, xyz = read_structure(config.input.protein)
+    model = app.Modeller(protein, xyz * unit.nanometer)
+    topology = app.Topology()
+    ligand = topology.addResidue("LIG1", topology.addChain("L"))
+    for i, atom in enumerate(molecule.GetAtoms()):
+        element = app.Element.getBySymbol(atom.GetSymbol())
+        topology.addAtom(f"{element.symbol}{i}", element, ligand)
+    model.add(topology, molecule.GetConformer().GetPositions() * unit.angstrom)
+    path = tmp_path / "model.cif"
+    with path.open("w") as handle:
+        app.PDBxFile.writeFile(model.topology, model.positions, handle, keepIds=True)
+    monkeypatch.setattr(boltz, "_predict", lambda *args: (path, {}))
+    for smiles in (correct, unspecified):
+        config.input.ligand_smiles = smiles
+        _, sdf, _ = boltz.predict_complex(config, tmp_path)
+        assert Chem.MolFromMolFile(sdf).HasSubstructMatch(Chem.MolFromSmiles(correct), useChirality=True)
+    config.input.ligand_smiles = opposite
+    with pytest.raises(ValueError, match="stereochemistry"):
+        boltz.predict_complex(config, tmp_path)
 
 
 def test_invalid_inputs_fail_before_inference(prediction, tmp_path):
@@ -132,3 +183,30 @@ def test_paired_alignment_by_chain(tmp_path):
     assert boltz._local_msas(paths, {"A": "MID", "B": "KAC"})[0] == paths
     with pytest.raises(ValueError, match="first MSA row"):
         boltz._local_msas(paths, {"A": "KAC", "B": "MID"})
+
+
+@pytest.mark.slow
+def test_predicted_complex_is_in_the_apo_frame_before_membrane_build(tmp_path, monkeypatch):
+    from fmeta.workflow import prepare_stage
+
+    inputs = write_membrane_inputs(tmp_path)
+    prediction, calls = _prediction(inputs, tmp_path, monkeypatch)
+    config = Config.from_dict(dict(
+        task="apo-to-holo", preset="membrane", input=prediction.to_dict()["input"],
+        system=dict(fix_protein=False, ligand_method="xml", ligand_xml=[BENZENE_XML], ligand_resname="BNZ"),
+        run=dict(platform="CPU")))
+    system = prepare_stage(config, tmp_path / "forward", device=0)
+    assert len(calls) == 1 and system.membrane and system.selection.lipid.size
+    reference, xyz = read_structure(inputs[0])
+    target = xyz[ca_chains(reference)["A"][1]]
+    np.testing.assert_allclose(system.positions[system.meta["fit_atoms"]], target, atol=1e-4)
+    ligand = system.positions[system.selection.heavy_atoms("ligand")]
+    np.testing.assert_allclose(ligand, read_ligand(inputs[1])[1][:6], atol=1e-4)
+
+
+@pytest.mark.parametrize("tail", ["", ">gap\n---\n", ">gap\n-k--\n"])
+def test_msa_requires_an_aligned_sequence_beyond_the_query(tmp_path, tail):
+    path = tmp_path / "query.a3m"
+    path.write_text(f">query\nMID\n{tail}")
+    with pytest.raises(ValueError, match="aligned sequence"):
+        boltz._local_msas(path, {"A": "MID"})

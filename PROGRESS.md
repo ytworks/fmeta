@@ -9,16 +9,13 @@ Older Change Log entries: `docs/progress/archive/change-log.md`.
 Use offline Boltz-2 and funnel metadynamics for Apo to Holo. Remove the selected
 ligand and bias the site for Holo to Apo. Keep binding free energy as a compatible task.
 
-- Inputs: a protein PDB and a ligand SDF in its bound pose. Everything else is derived:
-  protein clean-up and hydrogens, ligand parameters (OpenFF / GAFF), funnel, box.
-- Soluble proteins in a rhombic dodecahedron; membrane proteins (GPCRs) in a bilayer built by
-  `Modeller.addMembrane`, with the funnel pointing into water.
-- Engine: well-tempered metadynamics on the funnel CVs (projection `s`, extent `rho`) with
-  OpenMM custom forces; replicas for error bars, shared-bias walkers for speed; exact restart.
-- Result: standard binding free energy by the published procedure: from the accumulated bias
-  over the second half of a run, with a block error. The replicas together are the measurement:
-  mean and 95 % interval, diagnostics per replica, a "no binding" statement, no convergence
-  verdict.
+- Forward inputs are an Apo reference, FASTA, local MSA and SMILES. Reverse inputs are
+  a Holo complex and an unambiguous ligand selection. Binding still accepts PDB + SDF.
+- Soluble proteins in water, OPM-oriented membrane proteins in a bilayer built by
+  `Modeller.addMembrane` after alignment. Keep the ligand in the forward simulation only.
+- Rank physical energies of saved production frames including the entire environment.
+  Require binding at the original site for forward candidates. Export proteins only.
+- The compatible binding task retains its estimates, diagnostics and restart contract.
 - OpenMM only: no input from other MD programs.
 - Owner request 2026-11-17 (roadmap R11): the runs use NVIDIA's cuPotential plugin for OpenMM by
   default (`run.backend: auto`); OpenMM's own forces and integrator stay a complete, gated path.
@@ -117,6 +114,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   (protocol 3; FM-D13, amendments of 2026-11-17); its driver is not raised (owner).
 
 ## Change Log
+
+### 2026-12-21 — [progress] R12, validate Boltz inputs and membrane placement
+- What: require a local alignment beyond the query, verify SMILES stereochemistry on predicted coordinates and use in-process feature loading. The rotated fixed prediction and ligand recovered their OPM coordinates after a real POPC build on CPU.
+- Why: avoid silent single-sequence runs, mirrored poses and Docker shared-memory exhaustion.
+- Refs: FM-D19, system/boltz.py, tests/test_boltz.py, PR #6.
 
 ### 2026-12-21 — [progress] R12 M5–M6, structure workflows and ranked exports
 - What: add ligand-free preparation and equilibration, stage reuse, aligned PDB export and ranking across walkers. Both directions passed on CPU, including a POPC reverse run. GPU validation pending.
