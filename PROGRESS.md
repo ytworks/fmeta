@@ -30,7 +30,8 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 
 ## Current Status
 
-R12 in progress (2026-12-21, PR #6). FM-D19 accepted. GPU verification awaits permission.
+R12 in progress (2026-12-21, PR #6). FM-D19 accepted. Docker CPU checks of the pocket
+CVs, checkpointing and physical energies pass. GPU verification awaits permission.
 Decisions: `docs/design/engine.md` (FM-D1..D18 Accepted; FM-D2, D4,
 D5, D6, D7 and D9 to D18 amended since, see the Change Log). Merged: PR #1 (d4041f9; plan
 `docs/plans/2026-11-15-gpu-validation-modes-benchmarks.md`) and PR #3 (c163eb2, `src/` as
@@ -115,6 +116,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   (protocol 3; FM-D13, amendments of 2026-11-17); its driver is not raised (owner).
 
 ## Change Log
+
+### 2026-12-21 — [progress] R12 M4, pocket metadynamics and frame energies
+- What: share the spline, walkers and restart logic between funnel and pocket distances. Log the full physical potential at DCD steps. Analytical, finite difference and restart tests pass in Docker on CPU.
+- Why: remove all ligand forces from the reverse path and exclude artificial potentials from ranking.
+- Refs: FM-D19, engine/pocket.py, engine/runner.py, engine/samples.py, tests/test_pocket.py, PR #6.
 
 ### 2026-12-21 — [progress] R12 M2–M3, offline input and reference mapping
 - What: task templates, local MSA validation, cached Boltz prediction, Cα alignment and selected ligand removal. Docker CPU tests with fixed predictions passed, inference not run.

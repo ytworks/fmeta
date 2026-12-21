@@ -1,6 +1,7 @@
 """HILLS and COLVAR files in PLUMED's text layout.
 
-HILLS columns: time(ps) proj ext sigma_proj sigma_ext height biasf.
+HILLS columns: time(ps) proj ext sigma_proj sigma_ext height biasf. For the ligand-free
+pocket the two CVs and their sigmas are labelled d1 and d2 instead of proj and ext.
 As in PLUMED, the stored height of a well-tempered hill is multiplied by
 ``biasf/(biasf-1)`` so that summing the stored Gaussians gives -F directly;
 ``biasf = -1`` marks plain metadynamics.
@@ -17,10 +18,10 @@ import numpy as np
 
 from .grid import BiasGrid
 
-HILLS_HEADER = ("#! FIELDS time proj ext sigma_proj sigma_ext height biasf\n"
+HILLS_HEADER = ("#! FIELDS time {0} {1} sigma_{0} sigma_{1} height biasf\n"
                 "#! SET multivariate false\n"
                 "#! SET kerneltype gaussian\n")
-COLVAR_HEADER = "#! FIELDS time proj ext bias wall\n"
+COLVAR_HEADER = "#! FIELDS time {0} {1} bias wall\n"
 SYNC_HEADER = "#! FIELDS n_hills walker:rows:checksum ...\n"
 
 
@@ -29,13 +30,13 @@ def _stored_scale(bias_factor: Optional[float]) -> float:
 
 
 class HillsWriter:
-    def __init__(self, path, bias_factor: Optional[float], append: bool = False):
+    def __init__(self, path, bias_factor: Optional[float], append: bool = False, fields=("proj", "ext")):
         self.path = str(path)
         self.bias_factor = bias_factor
         new = not (append and os.path.exists(self.path))
         self._handle = open(self.path, "w" if new else "a")
         if new:
-            self._handle.write(HILLS_HEADER)
+            self._handle.write(HILLS_HEADER.format(*fields))
             self._handle.flush()
 
     def write(self, time: float, s: float, rho: float, sigma_s: float, sigma_rho: float,
@@ -58,12 +59,12 @@ class HillsWriter:
 
 
 class ColvarWriter:
-    def __init__(self, path, append: bool = False):
+    def __init__(self, path, append: bool = False, fields=("proj", "ext")):
         self.path = str(path)
         new = not (append and os.path.exists(self.path))
         self._handle = open(self.path, "w" if new else "a")
         if new:
-            self._handle.write(COLVAR_HEADER)
+            self._handle.write(COLVAR_HEADER.format(*fields))
             self._handle.flush()
 
     def write(self, time: float, s: float, rho: float, bias: float, wall: float) -> None:
