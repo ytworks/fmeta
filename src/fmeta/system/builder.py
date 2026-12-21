@@ -19,6 +19,7 @@ import openmm.app as app
 import openmm.unit as unit
 from scipy.spatial import cKDTree
 
+from ..engine.backend import BOX_CUTOFFS
 from ..engine.platform import platform_defaults
 from ..funnel.autodetect import AutoFunnelSettings, auto_funnel
 from ..funnel.forces import add_funnel_restraint
@@ -88,12 +89,13 @@ class Prepared:
     topology: app.Topology
     system: mm.System
     positions: np.ndarray                    # nm
-    funnel: Funnel
+    funnel: Optional[Funnel]
     selection: Selection
     report: FunnelReport
-    restraint_group: int
+    restraint_group: Optional[int]
     membrane: bool
     settings: SystemSettings = field(repr=False, default=None)
+    meta: dict = field(repr=False, default_factory=dict)
 
     @property
     def box_vectors(self) -> np.ndarray:
@@ -307,6 +309,8 @@ def build_complex(protein, ligand, forcefield: app.ForceField, settings: SystemS
     info.update(model_states(modeller.topology))
     if info["disulfides"]:
         notes.append(f"{len(info['disulfides'])} disulfide bonds")
+    if ligand is None:
+        return modeller, [], notes, info
     ligand_topology, ligand_positions = read_ligand(ligand, settings.ligand_resname)
     first = modeller.topology.getNumAtoms()
     modeller.add(ligand_topology, ligand_positions * unit.nanometer)
@@ -331,14 +335,46 @@ def pose_contact(positions: np.ndarray, selection: Selection) -> tuple[str, str]
                   f"atoms within 0.45 nm, closest {closest:.2f} nm)")
 
 
+def _place_funnel(forcefield, topology, positions, selection, membrane, settings, funnel,
+                  funnel_settings, funnel_overrides):
+    if not len(selection.ligand):
+        if funnel is not None or funnel_overrides:
+            raise ValueError("a ligand-free system cannot have a funnel")
+        return None, FunnelReport()
+    contact = pose_contact(positions, selection)
+    if contact[0] == "error":
+        raise ValueError(contact[1])
+    slab = None if membrane is None else MembraneSlab(membrane.center_z, membrane.half_thickness)
+    if funnel is None:
+        charge = ligand_net_charge(forcefield.createSystem(topology), selection.ligand)
+        funnel, report = auto_funnel(topology, positions, membrane=slab, settings=funnel_settings,
+                                     selection=selection, ligand_charge=charge, **(funnel_overrides or {}))
+    else:
+        report = validate_funnel(funnel, positions, selection, slab=slab, cutoff=settings.cutoff)
+    report.add("pose_contact", *contact)
+    return funnel, report
+
+
+def _apo_box(coords, settings, membrane):
+    """No exit corridor. Pad the bounding sphere in water or the z span in a bilayer."""
+    minimum = BOX_CUTOFFS * settings.cutoff
+    if membrane is not None:
+        span = np.ptp(coords[:, 2])
+        return MEMBRANE_NPT_ALLOWANCE * max(minimum, span + 2 * settings.padding)
+    centre = 0.5 * (coords.min(axis=0) + coords.max(axis=0))
+    radius = np.linalg.norm(coords - centre, axis=1).max()
+    if settings.box_shape == "dodecahedron":
+        minimum *= np.sqrt(2.0)     # c.z is the shortest diagonal
+    return 1.03 * max(minimum, 2 * (radius + settings.padding))
+
+
 def prepare(protein, ligand, settings: Optional[SystemSettings] = None,
             membrane: Optional[MembraneSettings] = None,
             funnel_settings: Optional[AutoFunnelSettings] = None,
             funnel_overrides: Optional[dict] = None, funnel: Optional[Funnel] = None,
             platform: Optional[mm.Platform] = None, scratch_dir=None,
             platform_properties: Optional[dict] = None) -> Prepared:
-    """From a protein file and a posed ligand to a solvated (or membrane-embedded)
-    system with its funnel.
+    """Prepare a protein with a posed ligand and funnel, or without either for ligand=None.
 
     Pass ``membrane`` to embed the complex in a bilayer with OpenMM's
     ``Modeller.addMembrane``; the protein must already be oriented with the
@@ -354,9 +390,11 @@ def prepare(protein, ligand, settings: Optional[SystemSettings] = None,
     forcefield = app.ForceField(*settings.forcefields, *settings.ligand_xml)
     if scratch_dir is None:
         scratch_dir = tempfile.mkdtemp(prefix="fmeta_")
-    ligand, ligand_notes = ensure_ligand_hydrogens(ligand, scratch_dir)
-    register_ligand(forcefield, ligand, settings.ligand_method, settings.ligand_forcefield,
-                    settings.ligand_charge_method)
+    ligand_notes = []
+    if ligand is not None:
+        ligand, ligand_notes = ensure_ligand_hydrogens(ligand, scratch_dir)
+        register_ligand(forcefield, ligand, settings.ligand_method, settings.ligand_forcefield,
+                        settings.ligand_charge_method)
     modeller, ligand_atoms, protein_notes, protein_info = build_complex(protein, ligand, forcefield,
                                                                         settings)
     for note in protein_notes + ligand_notes:
@@ -371,20 +409,8 @@ def prepare(protein, ligand, settings: Optional[SystemSettings] = None,
     # funnel, inside the box, held with the protein in equilibration (FM-D15).
     kept = kept_atoms(dry_topology, settings.keep_hetero, ligand_atoms)
     dry_selection = classify(dry_topology, ligand_atoms, kept)
-    # before anything else: is the ligand where a bound ligand would be?
-    contact = pose_contact(dry_positions, dry_selection)
-    if contact[0] == "error":
-        raise ValueError(contact[1])
-
-    slab = None if membrane is None else MembraneSlab(membrane.center_z, membrane.half_thickness)
-    if funnel is None:
-        charge = ligand_net_charge(forcefield.createSystem(dry_topology), ligand_atoms)
-        funnel, report = auto_funnel(dry_topology, dry_positions, membrane=slab,
-                                     settings=funnel_settings, selection=dry_selection,
-                                     ligand_charge=charge, **(funnel_overrides or {}))
-    else:
-        report = validate_funnel(funnel, dry_positions, dry_selection, slab=slab,
-                                 cutoff=settings.cutoff)
+    funnel, report = _place_funnel(forcefield, dry_topology, dry_positions, dry_selection, membrane,
+                                   settings, funnel, funnel_settings, funnel_overrides)
     if orientation is not None:
         report.add("orientation", *orientation[:2])
         report.info["orientation"] = orientation[2]
@@ -393,21 +419,21 @@ def prepare(protein, ligand, settings: Optional[SystemSettings] = None,
         if notes:
             report.add(name, "warning" if name == "ligand_input" else "ok", "; ".join(notes))
     report.info["protein_input"] = protein_info
-    report.add("pose_contact", *contact)
     report.raise_for_errors()
 
     ions = dict(ionicStrength=settings.ionic_strength * unit.molar, neutralize=True)
-    if membrane is None:
-        distance = soluble_image_distance(funnel, dry_positions, dry_selection.solute,
-                                          settings.cutoff, settings.padding)
-        modeller.addSolvent(forcefield, model=settings.water_model,
-                            boxVectors=box_vectors(distance, settings.box_shape), **ions)
+    if funnel is None:
+        size = _apo_box(dry_positions[dry_selection.solute], settings, membrane)
     else:
-        box_z = membrane_box_z(funnel, dry_positions, dry_selection.solute, settings.cutoff,
-                               settings.padding)
+        size_fn = soluble_image_distance if membrane is None else membrane_box_z
+        size = size_fn(funnel, dry_positions, dry_selection.solute, settings.cutoff, settings.padding)
+    if membrane is None:
+        modeller.addSolvent(forcefield, model=settings.water_model,
+                            boxVectors=box_vectors(size, settings.box_shape), **ions)
+    else:
         # addMembrane sets the box height to (existing box z) + 2 * minimumPadding, so
         # give it a box whose z makes the total come out at box_z; x and y are ignored.
-        preset = max(box_z - 2.0 * settings.padding, 0.1)
+        preset = max(size - 2.0 * settings.padding, 0.1)
         modeller.topology.setPeriodicBoxVectors(
             [mm.Vec3(preset, 0, 0), mm.Vec3(0, preset, 0), mm.Vec3(0, 0, preset)] * unit.nanometer)
         lipid = app.PDBFile(membrane.patch) if membrane.patch else membrane.lipid
@@ -421,10 +447,12 @@ def prepare(protein, ligand, settings: Optional[SystemSettings] = None,
 
     topology = modeller.topology
     positions = np.array(modeller.positions.value_in_unit(unit.nanometer))
-    funnel = remap_funnel(funnel, dry_positions, positions)
     selection = classify(topology, remap_atoms(dry_positions, positions, ligand_atoms),
                          remap_atoms(dry_positions, positions, kept))
     system = create_system(forcefield, topology, settings)
+    if funnel is None:
+        return Prepared(topology, system, positions, None, selection, report, None, membrane is not None, settings)
+    funnel = remap_funnel(funnel, dry_positions, positions)
     restraint = add_funnel_restraint(system, funnel)
 
     box = np.array(topology.getPeriodicBoxVectors().value_in_unit(unit.nanometer))

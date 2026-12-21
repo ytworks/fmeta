@@ -63,6 +63,8 @@ jobs:
         run: scripts/in_docker.sh ruff check .
       - name: CPU tests
         run: scripts/in_docker.sh python -m pytest -q -ra
+      - name: Offline structure workflows in solvent and POPC (fixed prediction)
+        run: scripts/in_docker.sh --offline env OPENMM_CPU_THREADS=2 pytest -q -m slow tests/test_structure_pipeline.py
 
   structures:
     name: Offline Boltz-2 image (no inference)

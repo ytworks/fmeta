@@ -6,6 +6,7 @@
     workdir/rep0/ ...   run.yaml  HILLS  COLVAR  checkpoint.zip  traj.dcd  device.json  result.json
     workdir/schedule.jsonl  rep0.log ...
     workdir/summary.json
+    Structure generation: rep*/energies.csv and structures/{rank_*.pdb,ranking.csv,summary.json}
 
 Every stage reads what the previous one wrote, so a calculation can be resumed
 or re-analysed from any point.
@@ -14,6 +15,7 @@ or re-analysed from any point.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import logging
 import re
@@ -28,10 +30,11 @@ import openmm.unit as unit
 
 from .analysis import analyze_replicas, walker_directories
 from .config import Config
-from .engine.backend import build, resolve, settle
+from .engine.backend import build, recorded, resolve, settle
 from .engine.bias import FunnelBias
 from .engine.equilibration import equilibrate
 from .engine.platform import GPU_PLATFORMS, device_record, resolve_devices, select_platform, visible_gpus
+from .engine.pocket import PocketBias, PocketCV
 from .engine.runner import (
     MetadynamicsRun,
     RunSettings,
@@ -47,6 +50,7 @@ from .scheduler import DONE, FAILED, Job, Task, directory_lock, is_locked, run_j
 from .system import inputs
 from .system.builder import Prepared, add_barostat, prepare
 from .system.selection import classify
+from .system.structure import checked_meta, prepare_structure, structure_id
 
 log = logging.getLogger(__name__)
 
@@ -56,11 +60,24 @@ log = logging.getLogger(__name__)
 def prepare_stage(config: Config, workdir, device: Optional[int] = None) -> Prepared:
     workdir = Path(workdir)
     out = workdir / "prepared"
+    if (out / "meta.json").exists():
+        previous = checked_meta(out, config, check_inputs=True)
+        if config.task != "binding":
+            saved = Config.load(workdir / "config.yaml")
+            if saved.to_dict() != config.to_dict():
+                raise ValueError("configuration changed, use fmeta run to extend or prepare a new work directory")
+            log.info("reusing prepared %s system %s", config.task, previous["structure_id"])
+            return load_prepared(workdir, config)
     out.mkdir(parents=True, exist_ok=True)
-    config.save(workdir / "config.yaml")
     source = config.input
     platform, properties = select_platform(config.run.platform, config.run.precision, device)
 
+    if config.task != "binding":
+        prepared, info = prepare_structure(config, workdir, platform, properties, device)
+        config.save(workdir / "config.yaml")
+        save_prepared(prepared, out, info)
+        return prepared
+    config.save(workdir / "config.yaml")
     if source.complex:
         if not source.ligand_resname:
             raise ValueError("input.complex needs input.ligand_resname")
@@ -79,77 +96,106 @@ def prepare_stage(config: Config, workdir, device: Optional[int] = None) -> Prep
     return prepared
 
 
-def save_prepared(prepared: Prepared, out: Path) -> None:
+def save_prepared(prepared: Prepared, out: Path, structure: Optional[dict] = None) -> None:
     with open(out / "system.xml", "w") as handle:
         handle.write(mm.XmlSerializer.serialize(prepared.system))
     with open(out / "topology.cif", "w") as handle:
         app.PDBxFile.writeFile(prepared.topology, prepared.positions * unit.nanometer, handle,
                                keepIds=True)
     np.save(out / "positions.npy", prepared.positions)     # full precision, unlike the CIF
-    prepared.funnel.save(out / "funnel.yaml")
-    write_funnel_pdb(out / "funnel.pdb", prepared.funnel, prepared.positions)
+    if prepared.funnel is not None:
+        prepared.funnel.save(out / "funnel.yaml")
+        write_funnel_pdb(out / "funnel.pdb", prepared.funnel, prepared.positions)
     with open(out / "report.json", "w") as handle:
         json.dump(prepared.report.to_dict(), handle, indent=2, default=float)
     meta = dict(restraint_group=prepared.restraint_group, membrane=prepared.membrane,
                 ligand_atoms=[int(i) for i in prepared.selection.ligand],
                 kept_atoms=[int(i) for i in prepared.selection.kept],
                 n_atoms=prepared.topology.getNumAtoms())
-    with open(out / "meta.json", "w") as handle:
-        json.dump(meta, handle, indent=2)
+    if structure:
+        meta.update(structure)
+        meta["structure_id"] = structure_id(out, meta)
+        prepared.meta = meta
+    temp = out / "meta.json.tmp"
+    temp.write_text(json.dumps(meta, indent=2, allow_nan=False))
+    temp.replace(out / "meta.json")
 
 
 def load_prepared(workdir, config: Optional[Config] = None) -> Prepared:
     workdir = Path(workdir)
     out = workdir / "prepared"
     config = config or Config.load(workdir / "config.yaml")
-    with open(out / "meta.json") as handle:
-        meta = json.load(handle)
+    meta = checked_meta(out, config)
     with open(out / "system.xml") as handle:
         system = mm.XmlSerializer.deserialize(handle.read())
     topology = app.PDBxFile(str(out / "topology.cif")).topology
     positions = np.load(out / "positions.npy")
-    funnel = Funnel.load(out / "funnel.yaml")
+    funnel = None if config.task == "holo-to-apo" else Funnel.load(out / "funnel.yaml")
     # a directory prepared before FM-D15 has no kept atoms recorded
     selection = classify(topology, meta["ligand_atoms"], meta.get("kept_atoms", ()))
-    from .funnel.validate import FunnelReport
-    return Prepared(topology, system, positions, funnel, selection, FunnelReport(),
-                    meta["restraint_group"], meta["membrane"], config.system)
+    from .funnel.validate import Check, FunnelReport
+    report = FunnelReport()
+    if config.task != "binding":
+        saved = json.loads((out / "report.json").read_text())
+        report = FunnelReport([Check(**check) for check in saved["checks"]], saved["info"])
+    return Prepared(topology, system, positions, funnel, selection, report,
+                    meta["restraint_group"], meta["membrane"], config.system, meta)
 
 
 # ---- equilibrate ------------------------------------------------------------
+
+def _check_equilibration(out, meta, state):
+    prior = json.loads((out / "equil.json").read_text())
+    if (prior.get("structure_id") != meta["structure_id"]
+            or prior.get("state_sha256") != hashlib.sha256(state).hexdigest()):
+        raise ValueError("equilibration changed or belongs to a different system")
+    return prior
+
 
 def equilibrate_stage(config: Config, workdir, device: Optional[int] = None) -> dict:
     workdir = Path(workdir)
     out = workdir / "equil"
     out.mkdir(parents=True, exist_ok=True)
     prepared = load_prepared(workdir, config)
+    if config.task != "binding" and (out / "state.xml").exists():
+        return _check_equilibration(out, prepared.meta, (out / "state.xml").read_bytes())
     platform, properties = select_platform(config.run.platform, config.run.precision, device)
     result = equilibrate(prepared, platform, properties, config.equilibration)
 
     positions = np.array(result.state.getPositions(asNumpy=True).value_in_unit(unit.nanometer))
     box = np.array(result.state.getPeriodicBoxVectors().value_in_unit(unit.nanometer))
     # The structure has been through dynamics: its ligand is judged by the walls (FM-D7).
-    report = validate_funnel(prepared.funnel, positions, prepared.selection, box=box,
-                             cutoff=config.system.cutoff, tumbling=not prepared.membrane,
-                             sample_kT=KB * config.system.temperature)
-    wall_ok = result.wall_ok(config.system.temperature)
-    summary = dict(wall_energy_mean=result.wall_energy_mean, wall_energy_max=result.wall_energy_max,
-                   wall_ok=wall_ok, box_lengths=result.box_lengths.tolist(),
+    summary = dict(box_lengths=result.box_lengths.tolist(),
                    area_per_lipid=result.area_per_lipid, area_drift=result.area_drift,
-                   free_blocks=result.free_blocks,
-                   funnel_checks=report.to_dict())
-    with open(out / "state.xml", "w") as handle:
-        handle.write(mm.XmlSerializer.serialize(result.state))
+                   free_blocks=result.free_blocks)
+    if config.task != "binding":
+        summary["structure_id"] = prepared.meta["structure_id"]
+    if prepared.funnel is not None:
+        report = validate_funnel(prepared.funnel, positions, prepared.selection, box=box,
+                                 cutoff=config.system.cutoff, tumbling=not prepared.membrane,
+                                 sample_kT=KB * config.system.temperature)
+        summary.update(wall_energy_mean=result.wall_energy_mean, wall_energy_max=result.wall_energy_max,
+                       wall_ok=result.wall_ok(config.system.temperature), funnel_checks=report.to_dict())
+        if not summary["wall_ok"]:
+            log.warning("the funnel walls act on the bound ligand (mean %.2f kJ/mol); widen the "
+                        "funnel (funnel_overrides: {width: ...}) before production", result.wall_energy_mean)
+        log.info("after equilibration:\n%s", report)
+        report.raise_for_errors()
+    else:
+        if not np.isfinite(positions).all() or not np.isfinite(box).all():
+            raise ValueError("non-finite equilibrated positions or box")
+        pocket = PocketCV.from_dict(prepared.meta["pocket"])
+        summary["pocket_distances_nm"] = pocket.distances(positions)
+    state = mm.XmlSerializer.serialize(result.state).encode()
+    if config.task != "binding":
+        summary["state_sha256"] = hashlib.sha256(state).hexdigest()
     with open(out / "equil.json", "w") as handle:
         json.dump(summary, handle, indent=2, default=float)
     with open(out / "equilibrated.cif", "w") as handle:
         app.PDBxFile.writeFile(prepared.topology, result.state.getPositions(), handle, keepIds=True)
-    if not wall_ok:
-        log.warning("the funnel walls act on the bound ligand (mean %.2f kJ/mol); widen the "
-                    "funnel (funnel_overrides: {width: ...}) before production",
-                    result.wall_energy_mean)
-    log.info("after equilibration:\n%s", report)
-    report.raise_for_errors()
+    temp = out / "state.xml.tmp"
+    temp.write_bytes(state)
+    temp.replace(out / "state.xml")
     return summary
 
 
@@ -183,8 +229,11 @@ def _run(config: Config, workdir: Path, directory: Path, replica: int, device: O
     run_cfg, temperature = config.run, config.system.temperature
     requested, parts = settle(run_cfg.backend, directory, workdir)    # refuses before a device or a file is touched
     prepared = load_prepared(workdir, config)
-    with open(workdir / "equil" / "state.xml") as handle:
-        state = mm.XmlSerializer.deserialize(handle.read())
+    initial = (workdir / "equil" / "state.xml").read_bytes()
+    if config.task != "binding":
+        _check_equilibration(workdir / "equil", prepared.meta, initial)
+        _check_backends(workdir, requested)
+    state = mm.XmlSerializer.deserialize(initial.decode())
     dt = run_cfg.timestep_fs / 1000.0
 
     system = prepared.system
@@ -192,12 +241,18 @@ def _run(config: Config, workdir: Path, directory: Path, replica: int, device: O
     # asked before the first context of this process, for the memory that the run adds
     gpus_before = visible_gpus() if run_cfg.platform == "auto" or run_cfg.platform in GPU_PLATFORMS else None
     platform, properties = select_platform(run_cfg.platform, run_cfg.precision, device)
-    bias = FunnelBias(system, prepared.funnel, config.metad, platform=platform.getName())
+    if prepared.funnel is None:
+        pocket = PocketCV.from_dict(prepared.meta["pocket"])
+        bias = PocketBias(system, pocket, config.metad, platform=platform.getName())
+    else:
+        bias = FunnelBias(system, prepared.funnel, config.metad, platform=platform.getName())
     box = state.getPeriodicBoxVectors()
     backend = resolve(requested, platform.getName(), run_cfg.precision, system, box, parts)
     if backend.reason:
         log.warning("run.backend auto: this run is made with OpenMM itself, because %s", backend.reason)
     conditions = dict(backend.record(), system=system_conditions(system))     # before forces are replaced
+    if config.task != "binding":
+        conditions.update(task=config.task, structure_id=prepared.meta["structure_id"])
     seed = run_cfg.seed + 1000 * replica + (walker or 0) if run_cfg.seed else 0
     integrator = build(backend, system, temperature, run_cfg.friction, dt, seed, box=box, bias=bias)
     simulation = app.Simulation(prepared.topology, system, integrator, platform, properties)
@@ -225,8 +280,10 @@ def _run(config: Config, workdir: Path, directory: Path, replica: int, device: O
         json.dump(dict(device_record(simulation.context, device, gpus_before), **backend.record(),
                        restored_from=run.restored), handle, indent=2)
     length = run_cfg.length_ns if length_ns is None else length_ns
-    run.run(round(length * 1000.0 / hill_ps))
-    run.close()
+    try:
+        run.run(round(length * 1000.0 / hill_ps))
+    finally:
+        run.close()
 
 
 def check_walker_set(replica: Path, n_walkers: int) -> None:
@@ -256,13 +313,22 @@ def _rollback_walkers(directories: Sequence[Path], conditions: dict) -> None:
         if is_locked(directory):
             raise RuntimeError(f"{directory} is in use by another fmeta process")
     for directory in directories:
-        if (directory / "checkpoint.zip").exists():
+        if (directory / "checkpoint.zip").exists() or ("structure_id" in conditions and
+                                                       (directory / "run.yaml").exists()):
             check_same_run(directory, conditions)
     for directory in directories:
         if (directory / "checkpoint.zip").exists():
             rollback_to_checkpoint(directory)
         else:
             discard_run_without_checkpoint(directory)
+
+
+def _check_backends(workdir, requested):
+    """Do not collect a pool of energies that the exporter would refuse to compare."""
+    existing = {recorded(path.parent) for pattern in ("rep*/run.yaml", "rep*/w*/run.yaml")
+                for path in workdir.glob(pattern)}
+    if len(existing) > 1 or (requested != "auto" and existing - {requested}):
+        raise ValueError("structure ranking requires a single back end across all runs")
 
 
 def replica_jobs(config: Config, workdir, length_ns: Optional[float] = None) -> list[Job]:
@@ -273,6 +339,10 @@ def replica_jobs(config: Config, workdir, length_ns: Optional[float] = None) -> 
     replica takes as many devices as it has walkers (or all of them, if there are fewer)."""
     workdir = Path(workdir)
     n_walkers = max(1, config.run.walkers)
+    meta = checked_meta(workdir / "prepared", config) if config.task != "binding" else None
+    if meta is not None:
+        _check_equilibration(workdir / "equil", meta, (workdir / "equil" / "state.xml").read_bytes())
+        _check_backends(workdir, config.run.backend)
     jobs = []
     for replica in range(config.run.replicas):
         walkers = list(range(n_walkers)) if n_walkers > 1 else [None]
@@ -289,6 +359,12 @@ def replica_jobs(config: Config, workdir, length_ns: Optional[float] = None) -> 
         before_start = None
         if n_walkers > 1:
             conditions = dict(bias=config.metad.to_dict(), timestep_ps=config.run.timestep_fs / 1000.0)
+            if meta is not None:
+                conditions.update(task=config.task, structure_id=meta["structure_id"])
+                interval = config.metad.pace * conditions["timestep_ps"]
+                conditions["settings"] = dict(trajectory_hills=round(config.run.trajectory_ps / interval))
+                if "pocket" in meta:
+                    conditions["pocket"] = meta["pocket"]
             if config.run.backend != "auto":        # auto follows what each walker was run with
                 conditions["backend"] = config.run.backend
             before_start = functools.partial(
@@ -419,6 +495,8 @@ def analyze_stage(workdir, plot: bool = False, **kwargs) -> dict:
     """Analyse every replica under ``workdir`` and combine them. With ``plot``,
     also write ``analysis.png`` per replica and ``summary.png`` (needs matplotlib)."""
     workdir = Path(workdir)
+    if (workdir / "config.yaml").exists() and Config.load(workdir / "config.yaml").task != "binding":
+        raise ValueError("use fmeta export for a structure generation run")
     directories = sorted((d for d in workdir.glob("rep*") if d.is_dir() and d.name[3:].isdigit()
                           and ((d / "HILLS").exists() or walker_directories(d))),
                          key=lambda d: int(d.name[3:]))
@@ -463,4 +541,7 @@ def run_all(config: Config, workdir) -> dict:
     prepare_stage(config, workdir, device)
     equilibrate_stage(config, workdir, device)
     run_replicas(config, workdir)
+    if config.task != "binding":
+        from .structures import export_structures
+        return export_structures(workdir)
     return analyze_stage(workdir)

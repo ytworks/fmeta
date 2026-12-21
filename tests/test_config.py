@@ -39,6 +39,28 @@ def test_preset_is_the_defaults(name, tmp_path):
     assert Config.load(path).to_dict() == reference.to_dict()
 
 
+@pytest.mark.parametrize("name", PRESETS)
+@pytest.mark.parametrize("task", ["apo-to-holo", "holo-to-apo"])
+def test_structure_templates_resolve_inputs_and_survive_restart(tmp_path, name, task):
+    path = tmp_path / "task.yaml"
+    cli(["init", "--task", task, "--preset", name, str(path)])
+    config = Config.load(path)
+    assert config.task == task
+    assert (config.membrane is not None) == (name == "membrane")
+    if config.membrane:
+        assert config.membrane.orient == "input"
+    if task == "apo-to-holo":
+        assert config.input.msa == str(tmp_path / "protein.a3m")
+        assert config.input.ligand is None and config.input.ligand_smiles
+    else:
+        assert config.input.complex == str(tmp_path / "holo.pdb")
+        assert config.input.protein is None and not config.metad.reflect
+    resolved = tmp_path / "work" / "config.yaml"
+    resolved.parent.mkdir()
+    config.save(resolved)
+    assert Config.load(resolved).to_dict() == config.to_dict()
+
+
 def test_configuration_on_a_preset(tmp_path):
     def load(text):
         return Config.from_dict(yaml.safe_load(text), base_dir=tmp_path)

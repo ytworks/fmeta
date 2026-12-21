@@ -46,7 +46,7 @@ def _config_from_args(args) -> Config:
         config = Config.from_dict(data, base_dir=Path.cwd())
     if args.membrane:
         from .system.builder import MembraneSettings
-        config.membrane = config.membrane or MembraneSettings()
+        config.membrane = config.membrane or MembraneSettings(orient="check" if config.task == "binding" else "input")
         config.membrane.lipid = args.membrane
     if args.ligand_xml:
         config.system.ligand_method = "xml"
@@ -119,6 +119,8 @@ def cmd_prepare(args) -> None:
 
 
 def cmd_funnel(args) -> None:
+    if not (Path(args.workdir) / "prepared" / "funnel.yaml").is_file():
+        raise ValueError("no funnel was prepared for this system")
     report = json.loads((Path(args.workdir) / "prepared" / "report.json").read_text())
     for check in report["checks"]:
         print(f"[{check['status']:7s}] {check['name']}: {check['message']}")
@@ -130,6 +132,10 @@ def cmd_equilibrate(args) -> None:
     from .workflow import equilibrate_stage
     config = Config.load(Path(args.workdir) / "config.yaml")
     summary = equilibrate_stage(config, args.workdir, _first_device(config, args.device))
+    if "pocket_distances_nm" in summary:
+        d1, d2 = summary["pocket_distances_nm"]
+        print(f"equilibrated pocket widths: {d1:.4f} and {d2:.4f} nm")
+        return
     print(f"funnel wall energy during the free stage: mean {summary['wall_energy_mean']:.3f} kJ/mol"
           f" ({'ok' if summary['wall_ok'] else 'TOO HIGH: widen the funnel'})")
 
@@ -157,9 +163,25 @@ def cmd_analyze(args) -> None:
         print(f"figures: {Path(args.workdir) / 'summary.png'} and rep*/analysis.png")
 
 
+def _show_structures(result, workdir):
+    print(f"{result['task']}: {result['n_eligible']} eligible frames of {result['n_frames']}")
+    for row in result["structures"]:
+        print(f"{Path(workdir) / 'structures' / row['pdb']}   {row['potential_kj_mol']:.3f} kJ/mol")
+
+
+def cmd_export(args) -> None:
+    from .structures import export_structures
+    _show_structures(export_structures(args.workdir), args.workdir)
+
+
 def cmd_auto(args) -> None:
     from .workflow import format_summary, run_all
-    print(format_summary(run_all(_config_from_args(args), args.out)))
+    config = _config_from_args(args)
+    result = run_all(config, args.out)
+    if config.task == "binding":
+        print(format_summary(result))
+    else:
+        _show_structures(result, args.out)
 
 
 def cmd_check(args) -> None:
@@ -341,7 +363,7 @@ def main(argv=None) -> None:
     sub.add_argument("-o", "--out", default="inputs")
     sub.set_defaults(func=cmd_split)
 
-    sub = commands.add_parser("prepare", help="build the system and place the funnel")
+    sub = commands.add_parser("prepare", help="build the system and define the funnel or pocket")
     _add_setup_options(sub)
     sub.set_defaults(func=cmd_prepare)
 
@@ -385,7 +407,11 @@ def main(argv=None) -> None:
                           "replica (default 2)")
     sub.set_defaults(func=cmd_analyze)
 
-    sub = commands.add_parser("auto", help="prepare, equilibrate, run and analyse")
+    sub = commands.add_parser("export", help="export five low-energy protein structures in the input frame")
+    sub.add_argument("workdir")
+    sub.set_defaults(func=cmd_export)
+
+    sub = commands.add_parser("auto", help="prepare, equilibrate, run and export structures or analyse binding")
     _add_setup_options(sub)
     sub.set_defaults(func=cmd_auto)
 

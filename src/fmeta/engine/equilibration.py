@@ -148,8 +148,12 @@ def equilibrate(prepared: Prepared, platform: mm.Platform, properties: Optional[
     wall, area, height = [], [], []
     for _ in range(max(1, n_free // stride)):
         simulation.step(min(stride, n_free))
-        energy = simulation.context.getState(getEnergy=True, groups={prepared.restraint_group})
-        wall.append(energy.getPotentialEnergy().value_in_unit(_KJ))
+        if prepared.restraint_group is None:
+            energy = simulation.context.getState()
+            wall.append(0.0)
+        else:
+            energy = simulation.context.getState(getEnergy=True, groups={prepared.restraint_group})
+            wall.append(energy.getPotentialEnergy().value_in_unit(_KJ))
         vectors = energy.getPeriodicBoxVectors().value_in_unit(unit.nanometer)
         area.append(vectors[0][0] * vectors[1][1])
         height.append(vectors[2][2])
