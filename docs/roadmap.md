@@ -1,8 +1,13 @@
 # Roadmap
 
-Product: funnel metadynamics that runs end to end from two files — a protein PDB and a ligand
-SDF in its bound pose — to a standard binding free energy with an error estimate, on one to
-many GPUs, for soluble and membrane proteins. Decisions: `docs/design/engine.md`.
+Product: generate aligned Apo or Holo protein structures in water or a lipid bilayer
+with OpenMM metadynamics. Retain the existing binding free energy workflow.
+
+## R12 — Apo and Holo structure generation (in progress)
+
+Offline Boltz-2 prediction, OPM alignment, funnel or pocket-distance metadynamics,
+five low-energy protein structures and reproducible restart. See
+[FM-D19](design/structures.md) and the [implementation plan](plans/2026-12-21-apo-holo.md).
 
 ## Done (2026-11-15, PR #1)
 

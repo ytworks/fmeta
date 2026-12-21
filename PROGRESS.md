@@ -5,8 +5,9 @@ Older Change Log entries: `docs/progress/archive/change-log.md`.
 
 ## Product
 
-**Goal** (owner request 2026-11-15; roadmap `docs/roadmap.md`): funnel metadynamics on OpenMM
-that runs on GPUs, end to end, from two files.
+**Goal** (2026-12-21, R12): five aligned protein structures from Apo or Holo.
+Use offline Boltz-2 and funnel metadynamics for Apo to Holo. Remove the selected
+ligand and bias the site for Holo to Apo. Keep binding free energy as a compatible task.
 
 - Inputs: a protein PDB and a ligand SDF in its bound pose. Everything else is derived:
   protein clean-up and hydrogens, ligand parameters (OpenFF / GAFF), funnel, box.
@@ -19,10 +20,6 @@ that runs on GPUs, end to end, from two files.
   mean and 95 % interval, diagnostics per replica, a "no binding" statement, no convergence
   verdict.
 - OpenMM only: no input from other MD programs.
-- Owner request 2026-11-15 (roadmap R7–R10). In: replicas side by side on several GPUs or one
-  after another on one GPU (R7); official presets (R9); real inputs (R8); a kinase and a GPCR
-  example with results beside experiment (R3, R10); a kinase and a GPCR benchmark set, run and
-  reported beside experiment and FEP+ (R10).
 - Owner request 2026-11-17 (roadmap R11): the runs use NVIDIA's cuPotential plugin for OpenMM by
   default (`run.backend: auto`); OpenMM's own forces and integrator stay a complete, gated path.
 - Owner request 2026-11-25: no limit of 40 ns, `run.length_ns` is 100 by default; the TYK2 and
@@ -33,7 +30,8 @@ that runs on GPUs, end to end, from two files.
 
 ## Current Status
 
-Snapshot date: 2026-11-26. Decisions: `docs/design/engine.md` (FM-D1..D18 Accepted; FM-D2, D4,
+R12 in progress (2026-12-21). FM-D19 accepted. No GPU verification yet for R12.
+Decisions: `docs/design/engine.md` (FM-D1..D18 Accepted; FM-D2, D4,
 D5, D6, D7 and D9 to D18 amended since, see the Change Log). Merged: PR #1 (d4041f9; plan
 `docs/plans/2026-11-15-gpu-validation-modes-benchmarks.md`) and PR #3 (c163eb2, `src/` as
 80d7dc7 with the three review fixes; cuPotential as the default back end, owner request
@@ -117,6 +115,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   (protocol 3; FM-D13, amendments of 2026-11-17); its driver is not raised (owner).
 
 ## Change Log
+
+### 2026-12-21 — [design] FM-D19, generate aligned Apo and Holo candidates
+- What: plan offline prediction, ligand-free sampling and whole-system energy ranking. No GPU work before permission.
+- Why: the owner wants five protein conformations in the input frame with existing MD assets retained.
+- Refs: R12, `docs/design/structures.md`, `docs/plans/2026-12-21-apo-holo.md`.
 
 ### 2026-11-26 — [progress] TYK2 and A2A at 100 ns with the default back end; GPU gates of b3a4a26 with both back ends
 - What: on the 8-GPU machine, on clean b3a4a26 in image d8b9c513… (rebuilt for the new entry): the GPU gates passed with both back ends (f52d66e); both examples by their READMEs with the defaults, 5 × 100 ns, every replica cuPotential without a fallback reason, 100 000 hills, return code 0, containers exit 0, `fmeta analyze` exit 0 at 100 ns and on copies cut at 40, 60 and 80 ns. TYK2: dG0 −25.63 kJ/mol, 95% −47.12 to −4.13 (experiment −47.3, 0.2 below the interval). A2A: −17.99, −38.91 to 2.92 (measurements −33.0 to −27.0, inside). At 40 ns of the same runs −28.52 and −9.72, against −14.85 and −18.64 of the OpenMM runs of 40 ns (differences −13.67 ± 7.04 and +8.92 ± 5.91; image, build and random numbers differ too). Interval width 40 → 100 ns: 31.3 → 43.0 and 14.7 → 41.8. Speeds of the plugin are in `bench/private/` only. Owner 2026-11-26: section C done in this session; all 8 GPUs, each example started as soon as it was built, A2A one replica per GPU on five, TYK2 on three with MPS 2/2/1; the WSL2 host is not pursued.
