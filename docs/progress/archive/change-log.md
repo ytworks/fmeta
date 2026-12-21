@@ -5,6 +5,26 @@ Older `PROGRESS.md` Change Log entries, newest first. Frozen: insert only at the
 
 <!-- ARCHIVE-INSERT-POINT -->
 
+### 2026-12-21 — [progress] R12, validate Boltz inputs and membrane placement
+- What: require a local alignment beyond the query, verify SMILES stereochemistry on predicted coordinates and use in-process feature loading. The rotated fixed prediction and ligand recovered their OPM coordinates after a real POPC build on CPU.
+- Why: avoid silent single-sequence runs, mirrored poses and Docker shared-memory exhaustion.
+- Refs: FM-D19, system/boltz.py, tests/test_boltz.py, PR #6.
+
+### 2026-12-21 — [progress] R12 M5–M6, structure workflows and ranked exports
+- What: add ligand-free preparation and equilibration, stage reuse, aligned PDB export and ranking across walkers. Both directions passed on CPU, including a POPC reverse run. GPU validation pending.
+- Why: keep the same physical system across restarts and avoid ranking unmatched energy and coordinate records.
+- Refs: FM-D19, workflow.py, structures.py, tests/test_structure_pipeline.py, PR #6.
+
+### 2026-12-21 — [progress] R12 M4, pocket metadynamics and frame energies
+- What: share the spline, walkers and restart logic between funnel and pocket distances. Log the full physical potential at DCD steps. Analytical, finite difference and restart tests pass in Docker on CPU.
+- Why: remove all ligand forces from the reverse path and exclude artificial potentials from ranking.
+- Refs: FM-D19, engine/pocket.py, engine/runner.py, engine/samples.py, tests/test_pocket.py, PR #6.
+
+### 2026-12-21 — [progress] R12 M2–M3, offline input and reference mapping
+- What: task templates, local MSA validation, cached Boltz prediction, Cα alignment and selected ligand removal. Docker CPU tests with fixed predictions passed, inference not run.
+- Why: preserve the OPM reference frame and recover site membership before removing the ligand.
+- Refs: FM-D19, system/boltz.py, system/alignment.py, system/inputs.py, PR #6.
+
 ### 2026-12-21 — [progress] R12 M1, Docker build and offline model preparation
 - What: optional structures target with a hash-pinned Boltz environment, separate cache setup and network isolation. MD image built locally. Boltz image check added to CI. GPU and inference not run.
 - Why: Boltz needs NumPy 1 and GPU PyTorch. Keep the verified OpenMM interpreter independent.
