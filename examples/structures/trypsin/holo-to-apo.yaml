@@ -1,0 +1,14 @@
+# Use the original 3PTB complex. Omit the run block for five 100 ns replicas.
+task: holo-to-apo
+preset: soluble
+input:
+  complex: 3ptb.pdb
+  ligand_resname: BEN
+  ligand_chain: A
+  ligand_resid: "1"
+run:
+  replicas: 1
+  length_ns: 1
+  trajectory_ps: 10
+  seed: 65237
+  backend: auto

@@ -33,7 +33,9 @@ For this use case, a contact sum across two halves would evaluate many atom
 pairs. Each of our two distances needs two equal-weight centroid sums and one
 distance. Group assignment happens once. Unlike a fit to a target Apo structure,
 this construction needs only the starting complex. The lower operation count
-is a design rationale. GPU performance and coverage remain to be measured.
+is a design rationale. The [short GPU runs](../../examples/structures/README.md#gpu-observations-on-2026-12-21)
+exercise the implementation. Relative performance and conformational coverage
+across different proteins remain open questions.
 
 An automatically selected width can miss a side-chain rearrangement or movement
 of an entire domain. The [adenylate kinase comparison](https://pmc.ncbi.nlm.nih.gov/articles/PMC13707528/)
