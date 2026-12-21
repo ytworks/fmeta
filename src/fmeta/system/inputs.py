@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from typing import Optional, Sequence
@@ -9,6 +10,7 @@ from typing import Optional, Sequence
 import numpy as np
 import openmm.app as app
 import openmm.unit as unit
+from scipy.spatial import cKDTree
 
 from .protein import (
     VARIANT_NAMES,
@@ -21,6 +23,7 @@ from .protein import (
     scan_pdb,
     split_at_breaks,
 )
+from .selection import ION_RESIDUES, LIPID_RESIDUES, PROTEIN_RESIDUES, WATER_RESIDUES
 
 
 def _nm(positions) -> np.ndarray:
@@ -364,6 +367,70 @@ def drop_residues(topology: app.Topology, positions: np.ndarray,
     return modeller.topology, _nm(modeller.positions), notes
 
 
+def _ligand_residue(topology, resname, chain=None, resid=None, icode=None):
+    wanted = resname.strip().upper()
+    matches = [r for r in topology.residues() if r.name.strip().upper() == wanted
+               and (chain is None or r.chain.id.strip() == str(chain).strip())
+               and (resid is None or r.id.strip() == str(resid).strip())
+               and (icode is None or r.insertionCode.strip() == str(icode).strip())]
+    if len(matches) != 1:
+        found = ", ".join(f"chain {r.chain.id} residue {r.id}{r.insertionCode.strip()}" for r in matches)
+        raise ValueError(f"expected exactly one ligand residue {resname!r}, found: {found or 'none'}; "
+                         "select one with ligand_chain, ligand_resid and ligand_icode")
+    return matches[0]
+
+
+def _write_without_ligand(path, topology, positions, ligand, protein_path):
+    modeller = app.Modeller(topology, positions * unit.nanometer)
+    modeller.delete([ligand])
+    if Path(path).suffix.lower() in (".pdb", ".ent"):
+        # OpenMM read HIP, ASH, ... as HIS, ASP, ...: protein.pdb states what the complex stated.
+        stated = scan_pdb(path)[1]
+        for residue in modeller.topology.residues():
+            name = stated.get((residue.chain.id.strip(), residue.id.strip(), residue.insertionCode.strip()))
+            if residue.name == VARIANT_NAMES.get(name, (None,))[0]:
+                residue.name = name
+    writer = app.PDBxFile if protein_path.suffix == ".cif" else app.PDBFile
+    protein_path.parent.mkdir(parents=True, exist_ok=True)
+    with protein_path.open("w") as handle:
+        writer.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
+
+
+def remove_ligand(source, out_dir, cutoff_nm=0.45) -> tuple[str, list[tuple[str, str, str]], dict]:
+    """Record the Holo pocket before removing one noncovalent ligand. No ligand force field is needed."""
+    if not source.complex or not source.ligand_resname:
+        raise ValueError("Holo input requires a complex and ligand_resname")
+    path = Path(source.complex)
+    topology, positions = read_structure(path)
+    ligand = _ligand_residue(topology, source.ligand_resname, source.ligand_chain, source.ligand_resid,
+                              source.ligand_icode)
+    if ligand.name.upper() in PROTEIN_RESIDUES | WATER_RESIDUES | ION_RESIDUES | LIPID_RESIDUES | {"DUM"}:
+        raise ValueError("select a noncovalent small-molecule ligand residue")
+    if any((a.residue is ligand) != (b.residue is ligand) for a, b in topology.bonds()):
+        raise ValueError("cannot remove a covalently linked ligand")
+    heavy = [a.index for a in ligand.atoms() if a.element and a.element.symbol != "H"]
+    protein = [a for a in topology.atoms() if a.residue.name.upper() in PROTEIN_RESIDUES
+               and a.element and a.element.symbol != "H"]
+    if not heavy or not protein:
+        raise ValueError("the complex needs protein and ligand heavy atoms")
+    distances = cKDTree(positions[heavy]).query(positions[[a.index for a in protein]])[0]
+    # Some coordinate files omit the bond records, especially for covalent inhibitors.
+    if distances.min() < 0.2:
+        raise ValueError("possible covalent ligand or severe clash (protein contact below 0.2 nm)")
+    pocket = list(dict.fromkeys(
+        (a.residue.chain.id.strip(), a.residue.id.strip(), a.residue.insertionCode.strip())
+        for a, distance in zip(protein, distances, strict=True) if distance <= cutoff_nm))
+    if not pocket:
+        raise ValueError(f"the selected ligand has no protein contacts within {cutoff_nm} nm")
+    protein_path = Path(out_dir) / ("protein.pdb" if path.suffix.lower() in (".pdb", ".ent") else "protein.cif")
+    metadata = dict(reference_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                    removed_ligand=dict(resname=ligand.name, chain=ligand.chain.id.strip(),
+                                        resid=ligand.id.strip(), icode=ligand.insertionCode.strip()),
+                    pocket_cutoff_nm=cutoff_nm, pocket_residues=pocket)
+    _write_without_ligand(path, topology, positions, ligand, protein_path)
+    return str(protein_path), pocket, metadata
+
+
 def split_complex(path, resname: str, out_dir, smiles: Optional[str],
                   chain: Optional[str] = None, resid: Optional[str] = None,
                   drop: Sequence[str] = (), notes: Optional[list] = None) -> tuple[str, str]:
@@ -395,30 +462,10 @@ def split_complex(path, resname: str, out_dir, smiles: Optional[str],
         topology, positions, dropped = drop_residues(topology, positions, drop)
         if notes is not None:
             notes += dropped
-    wanted = resname.strip().upper()
-    matches = [r for r in topology.residues() if r.name.strip().upper() == wanted
-               and (chain is None or r.chain.id == chain)
-               and (resid is None or str(r.id) == str(resid))]
-    if len(matches) != 1:
-        found = ", ".join(f"chain {r.chain.id} residue {r.id}" for r in matches) or "none"
-        raise ValueError(f"expected exactly one ligand residue {resname!r}, found: {found}; "
-                         "select one with chain= and resid=")
-    ligand = matches[0]
+    ligand = _ligand_residue(topology, resname, chain, resid)
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    modeller = app.Modeller(topology, positions * unit.nanometer)
-    modeller.delete([ligand])
-    if Path(path).suffix.lower() in (".pdb", ".ent"):
-        # OpenMM read HIP, ASH, ... as HIS, ASP, ...: protein.pdb states what the complex stated
-        stated = scan_pdb(path)[1]
-        for residue in modeller.topology.residues():
-            name = stated.get((residue.chain.id.strip(), residue.id.strip(), residue.insertionCode.strip()))
-            if residue.name == VARIANT_NAMES.get(name, (None,))[0]:
-                residue.name = name
     protein_path = out_dir / "protein.pdb"
-    with open(protein_path, "w") as handle:
-        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
+    _write_without_ligand(path, topology, positions, ligand, protein_path)
 
     ligand_atoms = list(ligand.atoms())
     coords = positions[[atom.index for atom in ligand_atoms]]

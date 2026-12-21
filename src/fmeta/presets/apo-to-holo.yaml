@@ -1,0 +1,13 @@
+# For a membrane, use an OPM-oriented Apo structure. Paths are relative to this file.
+task: apo-to-holo
+preset: soluble
+input:
+  protein: apo.pdb
+  sequence: protein.fasta
+  msa: protein.a3m  # local alignment required
+  ligand_smiles: "NC(=[NH2+])c1ccccc1"  # replace with the intended protonation state
+run:
+  replicas: 5
+  length_ns: 100
+  trajectory_ps: 100
+  backend: auto

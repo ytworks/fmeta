@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from .config import PRESETS, Config, preset_text
+from .config import PRESETS, TASKS, Config, preset_text
 from .engine.backend import BACKENDS
 from .engine.platform import MODES, check_devices, resolve_devices
 
@@ -96,7 +96,7 @@ def cmd_init(args) -> None:
     path = Path(args.path)
     if path.exists():
         sys.exit(f"{path} already exists")
-    path.write_text(preset_text(args.preset))
+    path.write_text(preset_text(args.preset, args.task))
     print(f"wrote {path} (preset {args.preset})")
 
 
@@ -315,12 +315,14 @@ def _add_benchmark_commands(commands) -> None:
 
 
 def main(argv=None) -> None:
-    parser = argparse.ArgumentParser(prog="fmeta", description="Funnel metadynamics with OpenMM")
+    parser = argparse.ArgumentParser(prog="fmeta", description="Apo and Holo structure generation with OpenMM")
     parser.add_argument("-v", "--verbose", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    sub = commands.add_parser("init", help="write a configuration with every key and its official default")
+    sub = commands.add_parser("init", help="write an example configuration for a task")
     sub.add_argument("path", nargs="?", default="fmeta.yaml")
+    sub.add_argument("--task", choices=TASKS, default="binding",
+                     help="generate protein structures or calculate binding free energy (legacy default)")
     sub.add_argument("--preset", choices=PRESETS, default="soluble",
                      help="soluble (default): a complex in water; membrane: in a lipid bilayer")
     sub.set_defaults(func=cmd_init)

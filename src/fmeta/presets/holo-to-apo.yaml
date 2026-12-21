@@ -1,0 +1,16 @@
+# For a membrane, use an OPM-oriented Holo complex.
+task: holo-to-apo
+preset: soluble
+input:
+  complex: holo.pdb
+  ligand_resname: BEN
+  # ligand_chain: A
+  # ligand_resid: "401"
+  # ligand_icode: B
+  # Optional manual Cα groups for distances 1–2 and 3–4
+  # pocket_groups: [["A:15", "A:16"], ["A:42"], ["A:20"], ["A:60"]]
+run:
+  replicas: 5
+  length_ns: 100
+  trajectory_ps: 100
+  backend: auto

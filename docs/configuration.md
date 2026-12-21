@@ -6,7 +6,27 @@ One YAML file configures a calculation. Its sections map onto the settings datac
 and where the value comes from. A test (`tests/test_config.py`) keeps the tables equal to the
 code: a key that is added, removed or given another default fails it until this file follows.
 
-## Presets
+## Structure generation
+
+Use `fmeta init --task apo-to-holo` or `fmeta init --task holo-to-apo` with either
+preset. Without a task, the binding workflow and all its defaults remain in effect.
+Both structure tasks require trajectory output. A membrane input is already oriented
+by OPM, with the midplane at z = 0. Its orientation is always taken from the input.
+
+- For `apo-to-holo`, supply `input.protein`, `input.sequence` (FASTA path),
+  `input.msa` (local A3M or CSV) and `input.ligand_smiles`. For multiple chains,
+  use the reference chain IDs as FASTA headers and map each chain to a paired
+  CSV with columns `sequence,key` in `input.msa`. Use the same alignment for
+  identical sequences. Each first row must match the corresponding sequence.
+- For `holo-to-apo`, supply `input.complex` and `input.ligand_resname`. Specify
+  `ligand_chain`, `ligand_resid` and `ligand_icode` under `input` as needed.
+  This task needs no SMILES. Optional `input.pocket_groups` holds four lists of
+  Cα selectors like `A:101` or `B:47A` (insertion code A), paired in order.
+  The defaults for the two distances are 0.05 nm widths (`sigma_s` and
+  `sigma_rho`, respectively), height 1 kJ/mol, bias factor 12, `reflect: false`
+  and `run.pace_ps: 2`. Both tasks use 5 replicas of 100 ns with a frame every 100 ps.
+
+## Binding presets
 
 ```bash
 fmeta init --preset soluble  fmeta.yaml     # a protein-ligand complex in water (the default)

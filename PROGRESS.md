@@ -116,6 +116,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 
 ## Change Log
 
+### 2026-12-21 — [progress] R12 M2–M3, offline input and reference mapping
+- What: task templates, local MSA validation, cached Boltz prediction, Cα alignment and selected ligand removal. Docker CPU tests with fixed predictions passed, inference not run.
+- Why: preserve the OPM reference frame and recover site membership before removing the ligand.
+- Refs: FM-D19, system/boltz.py, system/alignment.py, system/inputs.py, PR #6.
+
 ### 2026-12-21 — [progress] R12 M1, Docker build and offline model preparation
 - What: optional structures target with a hash-pinned Boltz environment, separate cache setup and network isolation. MD image built locally. Boltz image check added to CI. GPU and inference not run.
 - Why: Boltz needs NumPy 1 and GPU PyTorch. Keep the verified OpenMM interpreter independent.
