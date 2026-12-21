@@ -32,9 +32,9 @@ def test_tempered_toy_returns_normalized_equilibrium_density():
     np.testing.assert_allclose(actual, density / _integral(density), rtol=1e-10)
 
 
-def _run_toy(path):
+def _run_toy(path, **limits):
     toy = make_toy(lower=1.05)  # nonzero wall, excluded from the metadynamics correction
-    settings = BiasSettings(pace=4, bias_factor=7.5, sigma_s=0.08)
+    settings = BiasSettings(pace=4, bias_factor=7.5, sigma_s=0.08, **limits)
     bias = FunnelBias(toy.system, toy.funnel, settings)
     sim = make_simulation(toy, timestep=0.002, seed=12)
     run = MetadynamicsRun(sim, bias, path, toy.restraint_group,
@@ -43,6 +43,13 @@ def _run_toy(path):
     run.run(7)  # three frames, one more hill before the checkpoint
     run.close()
     return settings, bias.grid
+
+
+def test_grid_coverage_distinguishes_deposits_from_saved_frames(tmp_path):
+    _run_toy(tmp_path, s_min=1.25)
+    coverage = {}
+    assert np.isfinite(log_weights(tmp_path, 3, coverage=coverage)).all()
+    assert coverage == dict(outside_grid_hills=7, outside_grid_frames=3)
 
 
 def test_replay_uses_pre_hill_values_and_keeps_walls_separate(tmp_path):

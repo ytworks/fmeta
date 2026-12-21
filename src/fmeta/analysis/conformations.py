@@ -5,10 +5,49 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist, pdist
 
 from ..system.alignment import ca_chains, superposition
 from ..system.imaging import _wrap
+
+
+def image_links(prepared):
+    """Choose a tree of short inter-chain contacts once, in the prepared assembly."""
+    protein = set(prepared.selection.protein)
+    chains = []
+    for chain in prepared.topology.chains():
+        indices = [a.index for a in chain.atoms() if a.index in protein]
+        if indices:
+            chains.append(np.asarray(indices))
+    if len(chains) < 2:
+        return ()
+    chains.sort(key=len)
+    placed = chains.pop()
+    links = []
+    while chains:
+        tree = cKDTree(prepared.positions[placed])
+        choices = []
+        for i, group in enumerate(chains):
+            distances, nearest = tree.query(prepared.positions[group])
+            j = np.argmin(distances)
+            choices.append((distances[j], i, placed[nearest[j]], group[j]))
+        _, i, parent, child = min(choices)
+        members = chains.pop(i)
+        links.append((parent, child, members))
+        placed = np.concatenate((placed, members))
+    return tuple(links)
+
+
+def assemble_chains(xyz, box, links):
+    """OpenMM preserves each chain, but disconnected chains can cross box faces separately."""
+    if not links:
+        return xyz
+    whole = xyz.copy()
+    for parent, child, members in links:
+        delta = (whole[child] - whole[parent])[None, :]
+        whole[members] += (_wrap(delta, box) - delta)[0]
+    return whole
 
 
 @dataclass
@@ -21,6 +60,7 @@ class Features:
     counts: np.ndarray
     ligand: np.ndarray
     contacts: np.ndarray
+    links: tuple
 
     @classmethod
     def build(cls, prepared, site):
@@ -37,7 +77,8 @@ class Features:
         return cls(np.array(meta["fit_atoms"]), np.array(meta["reference_xyz_nm"]), np.array(ca)[site],
                    np.array(side), np.array(group), np.bincount(group)[:, None],
                    np.array(prepared.selection.heavy_atoms("ligand"), dtype=int),
-                   np.array([p[:2] for p in meta.get("predicted_contacts", [])], dtype=int).reshape(-1, 2))
+                   np.array([p[:2] for p in meta.get("predicted_contacts", [])], dtype=int).reshape(-1, 2),
+                   image_links(prepared))
 
     def contacts_kept(self, xyz, box):
         """Fraction of originally contacting residues retaining their closest pair within 0.5 nm."""
@@ -47,8 +88,9 @@ class Features:
         delta = _wrap(xyz[i] - xyz[j], box)
         return float(np.mean(np.sum(delta**2, axis=1) <= 0.5**2))
 
-    def vector(self, xyz):
+    def vector(self, xyz, box):
         # A common fitted frame makes the descriptor comparable across Boltz starts.
+        xyz = assemble_chains(xyz, box, self.links)
         rot, trans, _ = superposition(xyz[self.fit], self.reference)
         ca = xyz[self.fit] @ rot.T + trans - self.reference
         pocket = xyz[self.pocket]
@@ -62,7 +104,9 @@ class Features:
             parts.append(pairs / np.sqrt(len(pairs)))
         return np.concatenate(parts) / np.sqrt(len(parts))
 
-    def drift(self, xyz, box, initial):
+    def drift(self, xyz, box, initial, initial_box):
+        xyz = assemble_chains(xyz, box, self.links)
+        initial = assemble_chains(initial, initial_box, self.links)
         rotation, shift, global_nm = superposition(xyz[self.fit], initial[self.fit])
 
         def displacement(indices):
@@ -73,10 +117,13 @@ class Features:
 
         result = dict(global_nm=global_nm, pocket_nm=rms(displacement(self.pocket)))
         if self.ligand.size:
-            # Correct a whole-ligand image jump after removing the funnel.
-            delta = displacement(self.ligand)
-            offset = delta.mean(axis=0)[None, :] @ rotation
-            delta += (_wrap(offset, box) - offset) @ rotation.T
+            # Image each ligand in its own unrotated NPT cell before the protein fit.
+            def local_ligand(coords, lattice):
+                ligand = coords[self.ligand]
+                offset = (ligand.mean(axis=0) - coords[self.pocket].mean(axis=0))[None, :]
+                return ligand + _wrap(offset, lattice) - offset
+
+            delta = local_ligand(xyz, box) @ rotation.T + shift - local_ligand(initial, initial_box)
             result.update(pose_nm=rms(delta), contacts=self.contacts_kept(xyz, box))
         return result
 

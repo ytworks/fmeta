@@ -78,12 +78,14 @@ def _history(directory, run, settings, n_hills, n_frames):
     return hills, at, dep[at, 3]
 
 
-def log_weights(directory: Path, n_frames: int) -> np.ndarray:
+def log_weights(directory: Path, n_frames: int, *, coverage: dict | None = None) -> np.ndarray:
     """Return (V(t)-c(t))/RT, one value per DCD frame of a single WT replica.
 
     This corrects the metadynamics bias only. The caller chooses the time window
     and conditional ensemble (e.g. bound with zero wall energy), then normalizes.
     The estimator assumes a slowly varying bias and sufficient CV coverage.
+    Optionally record excursions beyond the integration domain, where the
+    simulation clamps the spline but the partition integral has no support.
     """
     directory = Path(directory)
     run = load_run_metadata(directory)
@@ -120,6 +122,10 @@ def log_weights(directory: Path, n_frames: int) -> np.ndarray:
     error = np.max(np.abs(saved - grid.values))
     if not np.isfinite(result).all() or not error <= 1e-6 * max(1.0, np.abs(saved).max()):
         raise ValueError(f"{directory}: invalid weights or HILLS replay differs from checkpoint")
+    if coverage is not None:
+        s, rho = hills[:, 1], hills[:, 2]
+        outside = (s < grid.s_min) | (s > grid.s_max) | (rho < 0) | (rho > grid.rho_max)
+        coverage.update(outside_grid_hills=int(outside.sum()), outside_grid_frames=int(outside[at].sum()))
     return result
 
 

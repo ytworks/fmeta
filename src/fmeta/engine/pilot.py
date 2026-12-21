@@ -10,6 +10,7 @@ import numpy as np
 import openmm as mm
 import openmm.unit as unit
 
+from ..analysis.conformations import assemble_chains, image_links
 from ..funnel.geometry import compute_cvs
 from ..system.alignment import superposition
 from ..system.imaging import _wrap
@@ -65,6 +66,8 @@ def run_pilot(workdir, config, prepared, initial, device):
     state = mm.XmlSerializer.deserialize(initial.decode())
     xyz = state.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
     box = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.nanometer)
+    links = image_links(prepared)
+    reference = assemble_chains(xyz, box, links)
     indices = meta["fit_atoms"]
     site = np.isin(indices, meta["pocket_atoms"])
     if not site.any():
@@ -76,6 +79,7 @@ def run_pilot(workdir, config, prepared, initial, device):
         seed = (seed + 97531) % 2147483646 + 1
     for coords, lattice, _backend in simulate(prepared, config, xyz, box, config.ensemble.pilot_ps, seed, device,
                                               samples=100):
+        coords = assemble_chains(coords, lattice, links)
         if pocket is not None:
             values.append(pocket.evaluate(coords, lattice))
         else:
@@ -84,8 +88,8 @@ def run_pilot(workdir, config, prepared, initial, device):
             delta = (coords[ligand].mean(0) - coords[indices][site].mean(0))[None, :]
             coords[ligand] += (_wrap(delta, lattice) - delta)[0]
             values.append(compute_cvs(prepared.funnel, coords))
-        rot, trans, rmsd = superposition(coords[indices], xyz[indices])
-        diff = (coords[indices] @ rot.T + trans - xyz[indices])[site]
+        rot, trans, rmsd = superposition(coords[indices], reference[indices])
+        diff = (coords[indices] @ rot.T + trans - reference[indices])[site]
         drift.append([rmsd, float(np.sqrt(np.mean(np.sum(diff**2, axis=1))))])
     cfg = adapt(config.metad, values) if config.ensemble.adapt_bias else config.metad
     record = dict(source=_key(config, meta, initial), seed=seed, backend=_backend, cvs=values,

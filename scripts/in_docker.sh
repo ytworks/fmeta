@@ -63,21 +63,41 @@ done
 # Only the forward command needs the isolated Boltz environment. The downloader
 # never sees the repository, the protein inputs, the GPU or the user's mounts.
 BOOTSTRAP=0
-if [[ ${1:-} == fmeta && -z "$FETCH_DIR" ]]; then
-    direction="${2:-}"
-    if [[ "$direction" == -v || "$direction" == --verbose ]]; then direction="${3:-}"; fi
-    case "$direction" in
-        apo-to-holo)
-            if [[ -z "$BOLTZ_DIR" && " $* " != *" --help "* && " $* " != *" -h "* ]]; then
-                BOLTZ_DIR="${FMETA_BOLTZ_CACHE:-$HOME/.cache/fmeta/boltz2}"
-                if [[ "$OFFLINE" -eq 0 ]]; then
-                    BOOTSTRAP=1
-                    mkdir -p "$BOLTZ_DIR"
-                fi
-            fi
-            OFFLINE=1 ;;
-        holo-to-apo) OFFLINE=1 ;;
+configure_fmeta_direction() {
+    # Shift only the function's arguments. Preserve argv for the actual CLI.
+    local arg allow_fetch=$((1 - OFFLINE))
+    case "${1##*/}" in
+        fmeta) shift ;;
+        python|python3|python3.*)
+            [[ ${2:-} == -m && ${3:-} == fmeta.cli ]] || return 0
+            shift 3 ;;
+        *) return 0 ;;
     esac
+    # argparse accepts repeated verbosity, combined short flags (-vv) and
+    # unique long prefixes (--v through --verbose). It takes no global values.
+    while [[ $# -gt 0 && ( $1 =~ ^-v+$ || ( $1 == --?* && --verbose == "$1"* ) ) ]]; do
+        shift
+    done
+    case "${1:-}" in
+        apo-to-holo) OFFLINE=1 ;;
+        holo-to-apo) OFFLINE=1; return 0 ;;
+        *) return 0 ;;
+    esac
+    if [[ -n "$BOLTZ_DIR" ]]; then return 0; fi
+    for arg in "$@"; do
+        case "$arg" in
+            --) break ;;
+            -h|--h|--he|--hel|--help) return 0 ;;
+        esac
+    done
+    BOLTZ_DIR="${FMETA_BOLTZ_CACHE:-$HOME/.cache/fmeta/boltz2}"
+    if [[ "$allow_fetch" -eq 1 ]]; then
+        BOOTSTRAP=1
+        mkdir -p "$BOLTZ_DIR"
+    fi
+}
+if [[ $# -gt 0 && -z "$FETCH_DIR" ]]; then
+    configure_fmeta_direction "$@"
 fi
 
 LOCK_SHA256="$(sha256sum "$ROOT/conda-linux-64.lock" | cut -d' ' -f1)"

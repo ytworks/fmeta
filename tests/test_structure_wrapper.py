@@ -51,11 +51,15 @@ def _mounts(args):
     return [args[i + 1] for i, option in enumerate(args) if option == "-v"]
 
 
-@pytest.mark.parametrize("verbosity", [[], ["-v"], ["--verbose"]])
-def test_forward_fetch_is_isolated_from_the_offline_run(wrapper, tmp_path, verbosity):
+@pytest.mark.parametrize("prefix", [
+    ["fmeta"], ["fmeta", "-v"], ["fmeta", "--verbose"], ["fmeta", "-v", "-v"],
+    ["fmeta", "-vv"], ["fmeta", "--verb"], ["fmeta", "--v", "-vv", "--verbose"],
+    ["/opt/conda/bin/fmeta", "-v"], ["python", "-m", "fmeta.cli", "-v"],
+])
+def test_forward_fetch_is_isolated_from_the_offline_run(wrapper, tmp_path, prefix):
     cache = tmp_path / ".cache/fmeta/boltz2"
     extra = f"{tmp_path}/private:/private:ro"
-    command = ["fmeta", *verbosity, "apo-to-holo", "/private/task.yaml", "-o", "runs/forward"]
+    command = [*prefix, "apo-to-holo", "/private/task.yaml", "-o", "runs/forward"]
     fetch, predict = wrapper("--gpus", "all", "--mount", extra, *command)
     assert set(_mounts(fetch)) == {f"{cache}:/cache", f"{ROOT}/docker/prepare_boltz.py:/prepare_boltz.py:ro"}
     assert "--gpus" not in fetch and "/private/task.yaml" not in fetch and "runs/forward" not in fetch
@@ -77,12 +81,26 @@ def test_existing_model_cache_runs_offline_without_fetch(wrapper, tmp_path, expl
     assert f"{cache}:/opt/boltz-cache:ro" in _mounts(predict)
 
 
-@pytest.mark.parametrize("command", [("holo-to-apo", "task.yaml"), ("apo-to-holo", "--help")])
+@pytest.mark.parametrize("command", [
+    ("holo-to-apo", "task.yaml"), ("-vv", "--ver", "holo-to-apo", "task.yaml"),
+    ("apo-to-holo", "--help"), ("apo-to-holo", "--hel"),
+])
 def test_reverse_and_help_run_without_the_boltz_environment(wrapper, command):
     (run,) = wrapper("fmeta", "--verbose", *command)
     assert run[run.index("--network") + 1] == "none"
     assert "fmeta:dev" in run
     assert not any(":/opt/boltz-cache" in mount for mount in _mounts(run))
+
+
+def test_help_like_text_in_a_filename_does_not_disable_inference(wrapper):
+    _, run = wrapper("fmeta", "apo-to-holo", "path containing -h here.yaml")
+    assert "fmeta:structures" in run and run[run.index("--network") + 1] == "none"
+
+
+def test_direction_name_as_a_value_does_not_start_inference(wrapper):
+    (init,) = wrapper("fmeta", "init", "--task", "apo-to-holo")
+    assert "fmeta:dev" in init
+
 
 def test_downloader_cannot_mount_worktree_through_symlink(wrapper, tmp_path):
     cache = tmp_path / "cache"
