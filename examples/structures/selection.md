@@ -1,7 +1,9 @@
 # Can five frames represent the target ensemble?
 
 This is a retrospective analysis of the [five-replica runs](production.md).
-The product still exports five low-potential frames. A separate trial asked
+At the time the product exported five low-potential frames. The [current
+workflow](../../docs/configuration.md#selection-replay-and-optional-comparisons)
+adds multi-start sampling and independent validation. This historical trial asked
 which five snapshots best cover a specified distribution. The trial used
 no target crystal coordinates to choose frames.
 

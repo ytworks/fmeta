@@ -1,49 +1,90 @@
 # fmeta
 
-**Apo から Holo、または Holo から Apo のタンパク質構造を5件生成します。** 入力構造の座標系に重ねた PDB と、選定根拠を記録した CSV を出力します。候補の生成には OpenMM の well-tempered metadynamics を使い、対応する CUDA 環境では既定で cuPotential を使います。
+**Apo → Holo と Holo → Apo のどちらも、入力データを用意したら1コマンドでタンパク質構造を5件生成できます。** 5件とも入力の座標系に重ねた PDB です。Holo 候補もリガンドを除いたタンパク質のみを出力します。
 
-| 方向 | 用意するもの | 処理 |
+| 方向 | 用意するデータ | 処理 |
 |---|---|---|
-| Apo → Holo | Apo 構造、FASTA、ローカル MSA、リガンドの SMILES | Boltz-2 で5つの複合体を予測し、信頼度が最も高い複合体全体を Apo に重ね、Funnel MetaD を実行 |
-| Holo → Apo | Holo 複合体と取り除くリガンドの指定 | リガンドの接触残基を特定し、リガンドを除いてポケットの2方向の幅を使った MetaD を実行 |
-
-膜系では **OPM 配向済みの構造**（膜中心が z = 0、法線が z 軸）と `--preset membrane` を使います。Apo → Holo では予測時のテンプレートに Apo を使いません。重ね合わせを完了してから OpenMM の `Modeller.addMembrane` で脂質二重層を構築します。
+| Apo → Holo | Apo 構造、FASTA、ローカル MSA、リガンドの SMILES | Boltz-2 で複合体を予測し、各複合体を Apo に重ねて Funnel MetaD を実行 |
+| Holo → Apo | Holo 複合体、取り除くリガンドの指定 | 元の接触残基を記録してリガンドを除去し、ポケット内の残基間接触と水和を使った MetaD を実行 |
 
 ## 構造生成を始める
 
-リポジトリ直下で実行します。Docker と GPU 環境については[インストール](#インストール)を参照してください。両方向とも既定は **5 レプリカ × 100 ns** です。[短い動作確認の設定例](examples/structures/README.md)もあります。
+Docker と NVIDIA GPU 環境を用意し、リポジトリ直下で実行します。[インストール](#インストール)と[短い動作確認用の3例](examples/structures/README.md)も参照してください。以下の例では入力を `runs/trypsin/` に置きます。YAML の作成は任意です。
+
+### Apo → Holo
 
 ```bash
-mkdir -p runs/forward runs/reverse
-scripts/in_docker.sh fmeta init --task apo-to-holo --preset soluble runs/forward/task.yaml
-scripts/in_docker.sh fmeta init --task holo-to-apo --preset membrane runs/reverse/task.yaml
+scripts/in_docker.sh --gpus 0 fmeta apo-to-holo \
+    --protein runs/trypsin/2ptn.pdb \
+    --sequence runs/trypsin/trypsin.fasta \
+    --msa runs/trypsin/trypsin.a3m \
+    --ligand-smiles 'NC(=[NH2+])c1ccccc1' \
+    -o runs/forward
 ```
 
-使う方向の YAML を編集します。入力パスは YAML からの相対パスです。Apo → Holo 用の MSA は手元で用意し、先頭の配列を FASTA に一致させます。複数鎖の指定方法とリガンドの選択方法は[設定リファレンス](docs/configuration.md#structure-generation)にあります。
+- 予測には対象の鎖の配列、手元の MSA、シミュレーションするプロトン化状態の SMILES を使います。Apo 座標は予測後の重ね合わせに使います。単鎖の例では A3M の先頭を FASTA と一致させ、相同配列を1本以上含めます。複数鎖では [YAML で鎖ごとの CSV を指定](docs/configuration.md#directional-inputs)します。
+- 初回はラッパーが必要な Docker イメージをビルドし、作業ディレクトリをマウントしない専用コンテナで Boltz-2 のモデルを取得・検証します。保存先は `$HOME/.cache/fmeta/boltz2` です。`FMETA_BOLTZ_CACHE` でリポジトリ外の専用ディレクトリを指定できます。
+- 公開 MSA サーバーへ配列を送信しません。両方向とも計算コンテナではネットワークを無効化します。イメージとモデルを用意済みなら `--gpus` の前に `--offline` を付けてモデル取得を省略できます。別の準備済みキャッシュには `--boltz DIR` を使います。
+
+### Holo → Apo
 
 ```bash
-# Apo → Holo の初回は専用コンテナでモデルを取得。予測とMDはネットワークを無効化
-scripts/in_docker.sh --gpus 0 fmeta apo-to-holo runs/forward/task.yaml -o runs/forward/work
-scripts/in_docker.sh --gpus 0 fmeta holo-to-apo runs/reverse/task.yaml -o runs/reverse/work
+scripts/in_docker.sh --gpus 0 fmeta holo-to-apo \
+    --complex runs/trypsin/3ptb.pdb \
+    --ligand-resname BEN --ligand-chain A --ligand-resid 1 \
+    -o runs/reverse
 ```
 
-### 出力の読み方
+リガンドを1残基に特定します。残基名だけで一意に決まる場合は鎖と残基番号を省略できます。挿入コードには `--ligand-icode` を使います。Boltz-2、MSA、SMILES、リガンドの力場は不要です。既定のポケット指標を作れない系では、[側鎖のねじれと回転半径、またはポケット幅の設定](docs/configuration.md#ensemble-settings)を選べます。
 
-- `work/structures/rank_01.pdb` から `rank_05.pdb` に、基準構造の対応する Cα に重ねたタンパク質のみを保存します。Holo 候補の PDB にもリガンドは入りません。
-- `ranking.csv` と `summary.json` に、元のレプリカ、ステップ、時刻、全系ポテンシャル、重ね合わせの RMSD を記録します。全レプリカ・ウォーカーの保存フレームをまとめ、水、イオン、膜、存在するリガンドを含むポテンシャルが低い順に選びます。運動エネルギー、MetaD バイアス、人工的な壁の寄与は除きます。
-- Holo 候補はファネルのポケット領域内で、予測時の接触残基とリガンドの重原子間距離が 0.45 nm 未満のフレームに限ります。候補が5件未満の場合はエラーで終了します。
-- 溶媒の揺らぎも順位に影響し、近い時刻の似た構造が選ばれることがあります。順位から結合自由エネルギーや平衡での存在比は推定できません。サンプリングの妥当性は実験構造との比較が必要です。
+### 膜、金属イオン、計算量
 
-中断時は同じコマンドで再開できます。延長する場合は `fmeta run` にレプリカごとの**合計**の長さを渡してから、再度エクスポートします。準備済みの系の延長や出力に Boltz-2 は不要です。
+- **膜系**では OPM 配向済みの構造（膜中心が z = 0、法線が z 軸）を用意して `--membrane POPC` を追加します。Apo → Holo では予測したタンパク質とリガンドを一緒に Apo に重ねてから、Holo → Apo では元の配向を維持してリガンドを除いてから、OpenMM の `Modeller.addMembrane` で二重層を構築します。
+- 認識できる単原子の Ca、Mg、Mn、Zn は既定で保持します。各イオンの化学状態と力場の適合性を確認してください。ほかの残基を残す場合は `system.keep_hetero` に指定します。[A2A の例](examples/structures/a2a/holo-to-apo.yaml)では Na も保持します。
+- 両方向とも本計算は **合計5レプリカ × 各100 ns** です。Apo → Holo は1回の Boltz-2 推論で得た5モデルを既定で各1レプリカに割り当てます。Holo → Apo は同じリガンド除去後の系から5レプリカを走らせます。開始モデルごとに100 ps の通常 MD でバイアスを調整し、本計算後に最大10候補を各2回、100 ps ずつ再検証します。
+- 対応する CUDA 環境では既定で cuPotential を使います。複数 GPU を使う例は `scripts/in_docker.sh --gpus 0,1 fmeta holo-to-apo task.yaml --gpus all -o runs/reverse` です。先の指定はコンテナに渡す GPU、後の指定はその中で使う GPU を表します。
+- 再検証に使うため、水・イオン・脂質を含む全原子の軌跡を100 ps ごとに保存します。20万原子の系では5レプリカの DCD だけで約12 GB が目安です。
+
+設定をファイルで管理する場合は `scripts/in_docker.sh fmeta init --task apo-to-holo --preset soluble forward.yaml` でひな形を作成できます。方向と膜の有無に合わせて `--task holo-to-apo` や `--preset membrane` を選びます。入力パスは YAML からの相対パスです。実行例は `scripts/in_docker.sh --gpus 0 fmeta apo-to-holo forward.yaml -o runs/forward` です。
+
+### 5件の選び方と結果の読み方
+
+1. 壁が作用したフレームを除外します。Apo → Holo では、元のポケット領域内で重原子の接触があり、初期接触ペアを30%以上保つフレームに絞ります。
+2. Well-tempered MetaD の時間依存バイアスを補正します。原則として各レプリカ後半の適格フレームを用い、寄与するレプリカに同じ重みを与えます。全体の Cα、ポケット内距離、側鎖の配置から代表的な実フレームを選びます。
+3. 各候補から初速度を振り直し、壁・MetaD・人工拘束を外して通常 MD を行います。ポケットの安定性と、順方向では結合ポーズの維持を確認します。合格した候補を優先し、構造分布を広く代表する5件を選びます。
+
+| 出力ディレクトリからの相対パス | 確認できる内容 |
+|---|---|
+| `structures/rank_01.pdb` ～ `rank_05.pdb` | 入力構造に Cα で重ねたタンパク質 |
+| `structures/ranking.csv` | 開始モデル、レプリカ、フレーム、時刻、全系ポテンシャル、入力への重ね合わせ RMSD、代表する重み `mass`、安定性判定 `stability_passed` |
+| `structures/summary.json` | 選出条件、対象フレーム数、実効サンプル数、レプリカ間・前後半の一致度、警告、任意の実験構造との比較 |
+| `starts/model_00/prepared/report.json`、`starts/model_00/equil/pilot.json` | 各開始モデルの構築記録とバイアス調整の根拠 |
+| `validation/` | 候補別、反復別の通常 MD の検証記録 |
+
+**まず `reliability` と `warnings` を確認してください。** 適格フレームが足りず前半も使った場合、レプリカ間の一致が弱い場合、安定性検証に合格した候補が5件未満の場合などは `exploratory` です。補充した候補には `stability_passed: false` が付きます。適格フレーム自体が5件未満なら停止します。`checks_passed` の場合も、平衡への収束や実験構造の再現は保証されません。`mass` は採用した条件とサンプリング範囲内での推定値です。
+
+### 実験構造と比較する
+
+順方向の例には `--evaluate runs/trypsin/3ptb.pdb`、逆方向には `--evaluate runs/trypsin/2ptn.pdb` を追加します。比較対象は5件を確定した後に読み込みます。`summary.json` の `evaluation` で入力、系構築後、平衡化後、出力5件それぞれの全体・ポケット Cα RMSD を確認できます。
+
+- `ca_improvement_nm` と `pocket_ca_improvement_nm` は「入力と実験構造の RMSD − 候補と実験構造の RMSD」です。正なら実験構造に近づき、負なら遠ざかりました。入力の RMSD が 0.01 nm 未満の場合は相対改善率を表示しません。1 nm は 10 Å です。
+- トリプシンのように入力と比較対象が元から近い場合、候補の RMSD が 1 Å 未満でも、出発点より遠ざかることがあります。[従来の全系ポテンシャル順での結果](examples/structures/production.md)と[再重み付けの試行](examples/structures/selection.md)は、今回の既定手順の精度を示す結果には使えません。
+- `--controls md` は同じ長さの通常 MD を追加し、両手法の軌跡平均を `controls/summary.json` に記録します。`--controls metals` はさらに対象金属の保持・除去の両条件を実行し、`controls/metals.json` にまとめます。本計算の総時間は既定の500 ns に対して、それぞれ計1,000 ns、2,000 ns です。どちらも任意です。
+
+### 中断と再出力
+
+中断時は同じ入力・設定・出力先で元のコマンドを再実行します。`--evaluate` の追加や変更も可能です。計算条件を変える場合は新しい出力先を使います。以下は進捗の確認と、完了済みの検証記録を使った再出力の例です。
 
 ```bash
-scripts/in_docker.sh --offline --gpus 0 fmeta run runs/forward/work --length-ns 150
-scripts/in_docker.sh --offline fmeta export runs/forward/work
+scripts/in_docker.sh --offline fmeta status runs/forward
+scripts/in_docker.sh --offline fmeta export runs/forward
 ```
+
+従来の単一開始構造で水・イオン・膜・リガンドを含む全系ポテンシャルの低い順に選ぶ場合は YAML に `ensemble: false` を指定します。運動エネルギー、バイアス、人工的な壁を除いた値を使います。旧形式の再開と延長については[設定リファレンス](docs/configuration.md#earlier-single-system-runs)を参照してください。
 
 ## 既存の結合自由エネルギー計算
 
-`task` のない既存設定と従来の CLI は引き続き結合自由エネルギー計算として動作します。
+結合自由エネルギーの一括実行には `fmeta binding` を使います。従来の `task` のない設定や段階別コマンド、再開・解析も引き続き利用できます。
 
 **タンパク質の PDB と、結合ポーズに置かれたリガンドの SDF** を渡すと、ファネルの定義、系の構築（水溶液または脂質二重膜）、平衡化、本計算、絶対結合自由エネルギーの算出までを実行します。バイアスと拘束には OpenMM の Custom Force を使います。
 
@@ -62,7 +103,7 @@ fmeta binding --protein gpcr_oriented.pdb --ligand ligand.sdf --membrane POPC -o
 
 ## インストール
 
-公式の実行環境は Docker イメージです。テストと GPU での検証は、すべてこのイメージの中で行っています。必要なものは Docker と、GPU を使うための NVIDIA ドライバおよび NVIDIA Container Toolkit だけです。
+構造生成には上記の `scripts/in_docker.sh` を使います。以下は結合自由エネルギー用イメージを直接使う手順です。公式の実行環境は Docker イメージです。テストと GPU での検証は、すべてこのイメージの中で行っています。必要なものは Docker と、GPU を使うための NVIDIA ドライバおよび NVIDIA Container Toolkit だけです。
 
 ```bash
 git clone https://github.com/ytworks/fmeta && cd fmeta

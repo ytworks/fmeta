@@ -1,12 +1,16 @@
 # Short structure generation checks
 
-Run from the repository root. All three examples request one 1 ns replica with a
-production snapshot every 10 ps. The normal equilibration stages are retained.
-Omit the `run` block for five 100 ns replicas, saved every 100 ps. Start a fresh
-work directory when changing the inputs or the sampling protocol.
+Run from the repository root. Each example uses a single 1 ns replica, one
+starting model, a production snapshot every 10 ps, a 10 ps pilot and two 10 ps
+unbiased checks for each of six candidates. These are functional checks.
+Single-replica output is exploratory. The normal equilibration stages are retained.
+For the full defaults omit **both** `ensemble` and `run` from the short YAML
+files and invoke the directional command in a fresh output directory. This uses
+five 100 ns replicas with snapshots every 100 ps and up to five Boltz starts.
 
-See [production results at 5 × 100 ns](production.md) for the comparison
-of the five selected trypsin structures with the experimental targets.
+The [earlier production runs](production.md) and [selection comparison](selection.md)
+used a single prepared system and a different selection protocol. They do not
+validate the new defaults.
 
 ## Trypsin with benzamidine, Apo to Holo
 
@@ -24,7 +28,7 @@ scripts/in_docker.sh --gpus 0 fmeta apo-to-holo \
 The first invocation fetches pinned assets in a separate container with no work directory mount. The inference
 container mounts the cache read-only, has networking disabled and reads the
 local alignment. Its `work/boltz/` directory holds the prediction manifest and
-models. The aligned complex is in `work/inputs/protein.cif` and `ligand.sdf`.
+models. Each aligned complex is in `work/starts/model_00/inputs/` or the corresponding model directory.
 The initial binding site is defined by the selected prediction.
 
 For a cached image built before the Triton compiler was included, rebuild once
@@ -62,24 +66,43 @@ scripts/in_docker.sh --offline --gpus 0 fmeta holo-to-apo \
     runs/structures/a2a/holo-to-apo.yaml -o runs/structures/a2a/work
 ```
 
-Inspect the removed residue and its contacts in `work/prepared/report.json`.
-The site Cα pairs and initial widths are in `work/prepared/meta.json`.
-If the site is too small or symmetric, choose two pairs of opposing Cα groups
-with [input.pocket_groups](../../docs/configuration.md#structure-generation).
+Inspect ligand removal and contacts in `work/starts/model_00/prepared/report.json`.
+The site atoms and water indices are in `work/starts/model_00/prepared/meta.json`.
+For manual widths set `ensemble.pocket_cv` to `widths` and choose two pairs of
+opposing Cα groups with [input.pocket_groups](../../docs/configuration.md#directional-inputs).
 
 ## Inspect the five candidates
 
 Both tasks write `work/structures/rank_01.pdb` through `rank_05.pdb`,
-`ranking.csv` and `summary.json`. The rank is based on the full system
-potential before removing the environment for export. The PDB contains
-the protein alone. Each row points to the replica, walker, one-based frame
-and step in the saved production trajectory. For a short run, check the
-selection, alignment and resume behaviour. Assess conformational sampling
-against held-out structures with independent runs and an unbiased control.
+`ranking.csv` and `summary.json`. Inspect `warnings`, `reliability` and each
+candidate's `stability_passed` field. The workflow ranks representative frames
+after reweighting and unbiased stability checks. Each row identifies the start,
+replica, one-based frame, step and full-system physical potential.
+To resume, repeat the same command. To regenerate the output from completed
+validation records, run `scripts/in_docker.sh --offline fmeta export WORKDIR`.
+
+### Compare trypsin with held-out experimental structures
+
+Supply both files in the paths used above. Each command opens its experimental
+target after publishing the five predictions. Add `--controls md` for a
+matched-duration unbiased control, or `--controls metals` to run both methods
+with and without the supported ions. Both options require extra simulation.
+
+```bash
+scripts/in_docker.sh --gpus 0 fmeta apo-to-holo runs/structures/trypsin/apo-to-holo.yaml \
+    --evaluate runs/structures/reverse/3ptb.pdb -o runs/structures/trypsin/work
+scripts/in_docker.sh --gpus 0 fmeta holo-to-apo runs/structures/reverse/holo-to-apo.yaml \
+    --evaluate runs/structures/trypsin/2ptn.pdb -o runs/structures/reverse/work
+```
+
+Compare `evaluation.input` with `evaluation.structures` in `structures/summary.json`.
+Positive `ca_improvement_nm` and `pocket_ca_improvement_nm` indicate movement
+toward the held-out target. A small final RMSD alone cannot demonstrate improvement.
 
 ## GPU observations on 2026-12-21
 
-The tests below used a single 1 ns production trajectory per system, saved every
+These observations used the earlier single-system, full-potential workflow.
+The tests used a single 1 ns production trajectory per system, saved every
 10 ps. These checks exercise the pipeline. They do not establish the accuracy
 of the method or the populations of the conformations.
 

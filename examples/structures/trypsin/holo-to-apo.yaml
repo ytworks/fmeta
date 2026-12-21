@@ -1,4 +1,4 @@
-# Use the original 3PTB complex. Omit the run block for five 100 ns replicas.
+# Short check. Omit both ensemble and run blocks for the full 5 × 100 ns defaults.
 task: holo-to-apo
 preset: soluble
 input:
@@ -6,6 +6,12 @@ input:
   ligand_resname: BEN
   ligand_chain: A
   ligand_resid: "1"
+ensemble:
+  pocket_cv: contacts-water
+  pilot_ps: 10
+  candidates: 6
+  validation_ps: 10
+  validation_repeats: 2
 run:
   replicas: 1
   length_ns: 1

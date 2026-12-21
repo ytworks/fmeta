@@ -470,7 +470,7 @@ def main(argv=None) -> None:
                           "replica (default 2)")
     sub.set_defaults(func=cmd_analyze)
 
-    sub = commands.add_parser("export", help="export five low-energy protein structures in the input frame")
+    sub = commands.add_parser("export", help="export five selected protein structures aligned to the input")
     sub.add_argument("workdir")
     sub.set_defaults(func=cmd_export)
 

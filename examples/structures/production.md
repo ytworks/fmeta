@@ -1,5 +1,10 @@
 # Structure generation at 5 × 100 ns
 
+These results describe the earlier single-start, full-potential ranking.
+For that protocol, replace the current examples' entire `ensemble` mapping
+with `ensemble: false` and apply the production overrides below. The current
+ensemble workflow has a separate validation requirement.
+
 ## Protocol
 
 We used the [short examples](README.md) to prepare and equilibrate each system.
