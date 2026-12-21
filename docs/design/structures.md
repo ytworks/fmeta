@@ -1,5 +1,10 @@
 # Structure generation
 
+New `fmeta apo-to-holo` and `fmeta holo-to-apo` runs use the
+[ensemble amendment](#fm-d19-amendment--independent-starting-models-and-local-pocket-observables).
+The original design below applies to earlier single-system directories and
+explicit `ensemble: false` runs. See the [commands and settings](../configuration.md#structure-generation).
+
 ### FM-D19 — Generate protein conformations in the input coordinate frame
 
 Status: Accepted (owner request, 2026-12-21). The [trypsin comparison](../../examples/structures/production.md)
@@ -87,3 +92,85 @@ crossing a box face must still contribute to the hydration shell, without bondin
 all water to the protein. This narrow exception does not affect the funnel.
 The test cases use explicit analytical references and finite differences.
 Sampling accuracy and GPU performance of the new pairs remain unverified.
+
+### Pilot and production
+
+Allocate the requested replica count across at most five confidence-ranked
+forward starts, with a separate bias for each replica. A reverse run has one
+start. Save full solvated periodic frames so a selected configuration can
+restart with its original water, ions, lipids and ligand. Shared-bias walkers
+are outside this estimator's scope.
+
+Run an independent unrestrained NPT pilot from each equilibrated state.
+Production starts from that same state with fresh velocities. By default the
+pilot sets each hill width to the sample standard deviation of the corresponding
+CV, bounded between half and twice its configured width. Cap the initial
+height at 0.2 RT and multiply by the smaller ratio of observed spread to
+configured width, clipped to [0.25, 1]. These bounds limit the initial forcing
+on little-used coordinates. A short pilot cannot establish the full range of a CV.
+Inspect `equil/pilot.json` and the counts of samples outside the grid.
+
+### Conditional weights and representatives
+
+Replay each replica's HILLS on its actual grid, including the reflection setting
+and the conversion from stored heights to deposited heights. At each saved
+frame use the COLVAR bias immediately **before** depositing the contemporaneous
+hill. Include the remaining hills when checking against the final checkpoint.
+The [Tiwary–Parrinello estimator](https://doi.org/10.1021/jp504920s) gives
+the approximate log weight `(V − c(t)) / RT`. With `z = V / ((γ − 1) RT)`,
+compute `c(t) / RT = log(∫ exp(γ z) / ∫ exp(z))` by trapezoidal integration
+over both grid axes. The CV density already incorporates radial degeneracy.
+The recorded physical potential is retained for provenance.
+
+For the forward task require `lower ≤ s ≤ inflection`, a heavy-atom contact
+under 0.45 nm to the original site, zero wall energy and the configured minimum
+fraction of predicted pairs within 0.5 nm. The zero-wall condition limits the
+claim to that subset. Reverse runs have no ligand or wall. Use the latter half
+of each trajectory unless fewer than five eligible frames remain across all
+runs. In that case report the fallback to the whole trajectory. Normalise
+within each represented replica and mix these distributions equally. This is a
+coverage convention across separately prepared systems. It gives no relative
+thermodynamic probabilities for the starting models.
+
+Use the union of initial pocket positions in sequence order. The distance
+between frames combines global fitted Cα displacements, changes in pairwise
+pocket Cα distances and changes in side-chain heavy-atom centroid vectors
+relative to their Cα atoms. Each available block contributes equally to the
+squared distance after normalisation by its number of sites or pairs.
+Weighted k-medoids selects actual production snapshots. On large inputs,
+restrict candidate centres to weighted quantiles and score them against all
+positive-weight observations. The deterministic search is approximate.
+
+### Independent stability checks and interpretation
+
+Restart each candidate with fresh velocities in unbiased NPT, removing the
+sampling bias, funnel and temporary restraints. By default both 100 ps repeats
+must have mean pocket Cα RMSD at most 0.25 nm after a global fit to the
+candidate. Forward runs also require at least 70% of snapshots in each repeat
+to retain at least 30% of predicted pairs and show ligand pose RMSD at most
+0.3 nm. Prioritise passing candidates when minimising the mean distance to
+the nearest of five representatives. Flag any supplements needed to reach five.
+Order by pass status and then by assigned weight. The exported coordinates
+come from the original trajectory. The checks are short local stability probes.
+
+Compare assignments at fixed representatives across replicas and time halves.
+Report total variation, replica support and Kish effective sample size. The
+latter measures weight concentration and ignores time correlation. A shift
+above 0.25 in total variation triggers a warning. Early transients, poor grid
+coverage and slow motions orthogonal to the bias can all affect the result.
+Even `checks_passed` gives no guarantee of equilibrium or experimental accuracy.
+
+The optional evaluation opens its held-out target only after publication.
+Compare the input, each prepared and equilibrated start and each ranked PDB
+on common unambiguous Cα positions. The global fit also applies to the pocket.
+Internal pocket distance errors complement that measurement when at least two
+sites match. Report absolute RMSD improvement over the input and omit percentage
+changes below 0.01 nm baseline RMSD.
+
+The optional ordinary MD control starts from the same equilibrated state with
+fresh velocities. Compare raw, unfiltered frame averages at matched production
+length and frame count. Record any step offset caused by rounding. Here a
+retained residue means any heavy-atom contact under 0.45 nm, a broader test
+than preserving a particular predicted atom pair. A metal comparison repeats
+both arms with the other composition and newly equilibrated solvent. These
+comparisons describe sampled behaviour and do not enter the ranking.

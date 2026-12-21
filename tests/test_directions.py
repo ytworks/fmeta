@@ -26,4 +26,39 @@ def test_directional_entrypoints(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as removed:
         main(["auto", str(path)])
     assert removed.value.code == 2
-    assert len(calls) == 2
+    assert len(calls) == 2 and all(c.ensemble for c in calls)
+    path.write_text("ensemble: false\ninput: {complex: holo.pdb, ligand_resname: LIG}")
+    main(["holo-to-apo", str(path)])
+    assert calls[-1].ensemble is None
+    monkeypatch.setattr("fmeta.workflow.format_summary", lambda result: "binding")
+    main(["binding", "--protein", "apo.pdb", "--ligand", "ligand.sdf"])
+    assert calls[-1].task == "binding" and calls[-1].ensemble is None
+
+
+def test_resume_does_not_mix_predictions_or_drop_starts(tmp_path, monkeypatch):
+    import json
+
+    from fmeta.config import Config
+    from fmeta.generation import _check_starts, _local_config, _plan, _prepare
+
+    cfg = Config.from_dict({"task": "apo-to-holo", "ensemble": {"models": 2}, "run": {"replicas": 5}})
+    starts = _plan(tmp_path, cfg)
+    for i, work in enumerate(starts):
+        work.mkdir(parents=True)
+        local = _local_config(cfg, i, 2)
+        assert local.run.replicas == (3 if i == 0 else 2)
+        local.save(work / "config.yaml")
+    (starts[0] / "prepared").mkdir()
+    (starts[0] / "prepared/meta.json").write_text("{}")
+    report = {"info": {"source": {"boltz": {"model": 2, "sha256": "original"}}}}
+    (starts[0] / "prepared/report.json").write_text(json.dumps(report))
+    monkeypatch.setattr("fmeta.system.boltz.ranked_models",
+                        lambda *_: [{"model": 2, "sha256": "new"}, {"model": 0}])
+    with pytest.raises(ValueError, match="predictions changed"):
+        _prepare(tmp_path, cfg, starts, None)
+    cfg.run.replicas = 4
+    with pytest.raises(ValueError, match="start configuration"):
+        _check_starts(tmp_path, cfg, complete=True)
+    cfg.ensemble.models = 1
+    with pytest.raises(ValueError, match="starting models"):
+        _check_starts(tmp_path, cfg, complete=True)

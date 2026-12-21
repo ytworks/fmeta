@@ -137,25 +137,32 @@ def _rank(directories, meta, selection, protein, funnel):
     return best, total, eligible
 
 
+def _write_one(directory, topology, fit, meta, candidate, rank):
+    """Unwrap a protein before fitting it in the original input frame."""
+    (_, replica, walker, _), row, xyz, box = candidate
+    xyz = make_whole(topology, xyz, box, assemble=np.arange(len(xyz)))
+    check_fit_points(xyz[fit])
+    rotation, translation, rmsd = superposition(xyz[fit], meta["reference_xyz_nm"])
+    aligned = xyz @ rotation.T + translation
+    name = f"rank_{rank:02d}.pdb"
+    with (directory / name).open("w") as handle:
+        app.PDBFile.writeFile(topology, aligned * unit.nanometer, handle, keepIds=True)
+    fields = pocket_from_dict(meta["pocket"]).fields if "pocket" in meta else None
+    values = dict(zip(row.columns(pocket=meta["task"] == "holo-to-apo", fields=fields), row, strict=True))
+    return dict(rank=rank, pdb=name, replica=replica, walker=walker, **values, rmsd_nm=rmsd)
+
+
 def _write(directory, topology, fit, meta, best):
-    """Unwrap before fitting so an image jump cannot pull a chain across the protein."""
-    ranking = []
-    for rank, ((_, replica, walker, _), row, xyz, box) in enumerate(best, 1):
-        xyz = make_whole(topology, xyz, box, assemble=np.arange(len(xyz)))
-        check_fit_points(xyz[fit])
-        rotation, translation, rmsd = superposition(xyz[fit], meta["reference_xyz_nm"])
-        aligned = xyz @ rotation.T + translation
-        name = f"rank_{rank:02d}.pdb"
-        with (directory / name).open("w") as handle:
-            app.PDBFile.writeFile(topology, aligned * unit.nanometer, handle, keepIds=True)
-        fields = pocket_from_dict(meta["pocket"]).fields if "pocket" in meta else None
-        values = dict(zip(row.columns(pocket=meta["task"] == "holo-to-apo", fields=fields), row, strict=True))
-        ranking.append(dict(rank=rank, pdb=name, replica=replica, walker=walker, **values, rmsd_nm=rmsd))
+    ranking = [_write_one(directory, topology, fit, meta, record, i) for i, record in enumerate(best, 1)]
+    _write_csv(directory, ranking)
+    return ranking
+
+
+def _write_csv(directory, ranking):
     with (directory / "ranking.csv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(ranking[0]))
         writer.writeheader()
         writer.writerows(ranking)
-    return ranking
 
 
 def _publish(stage, dest):

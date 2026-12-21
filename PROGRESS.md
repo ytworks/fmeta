@@ -13,8 +13,8 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
   a Holo complex and an unambiguous ligand selection. Binding still accepts PDB + SDF.
 - Soluble proteins in water, OPM-oriented membrane proteins in a bilayer built by
   `Modeller.addMembrane` after alignment. Keep the ligand in the forward simulation only.
-- Rank physical energies of saved production frames including the entire environment.
-  Require binding at the original site for forward candidates. Export proteins only.
+- Select five reweighted representatives with independent stability checks. Keep original-site
+  contacts for forward candidates and provide full-system energy ranking as an option.
 - The compatible binding task retains its estimates, diagnostics and restart contract.
 - OpenMM only: no input from other MD programs.
 - Owner request 2026-11-17 (roadmap R11): the runs use NVIDIA's cuPotential plugin for OpenMM by
@@ -27,11 +27,10 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 
 ## Current Status
 
-R12 in draft PR #6. FM-D19 amended. New CVs and restraints await GPU tests.
-Earlier CPU tests in the
-official image covered both structure pipelines, membrane placement and legacy
-binding and walker behaviour. GPU checks began after the previous task stopped
-with owner approval. Offline Boltz-2 produced five 2PTN complexes. Both trypsin tasks and
+R12 in draft PR #6. FM-D19 amended. Both directional workflows passed short
+CPU tests with a fixed forward prediction. New GPU checks await owner approval.
+Earlier GPU checks covered single-system energy ranking. Offline Boltz-2
+produced five 2PTN complexes. Both trypsin tasks and
 OPM 5MZJ with 484 POPC completed 5 × 100 ns with cuPotential. All 15 exports
 passed independent checks. The trypsin exports were farther from the target
 than the starting models. After BEN removal the pocket opened substantially.
@@ -105,6 +104,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   for CUDA 13.4 (FM-D13, fifth amendment).
 
 ## Change Log
+
+### 2026-12-21 — [progress] R12, directional workflows and controls
+- What: Integrate pilot calibration, WT medoids, unbiased validation, held-out metrics, optional MD and metal controls, and ensemble replay.
+- Why: Keep selection independent of target coordinates, expose drift and detect incomplete or mixed evidence.
+- Refs: PR #6, FM-D19, generation.py, ensemble.py, controls.py, tests/test_structure_pipeline.py.
 
 ### 2026-12-21 — [progress] R12, unbiased pilot and representative estimators
 - What: Recorded independent unrestrained pilot CVs and bounded the WT hill scales. Added pre-hill replay, diagnostics, weighted medoid search and a held-out structure evaluator.

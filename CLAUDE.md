@@ -1,9 +1,10 @@
 # fmeta
 
 fmeta generates aligned Apo and Holo protein structures with OpenMM metadynamics. The
-forward task uses offline Boltz-2 and a funnel, the reverse task samples pocket widths
+forward task uses offline Boltz-2 and a funnel. The reverse task samples the pocket
 after ligand removal. Both support an OPM-oriented membrane and export five protein
-PDBs ranked by full-system physical potential. The legacy funnel binding free energy
+PDBs using reweighted representatives and unbiased stability checks by default.
+Full-system potential ranking remains available. The legacy funnel binding free energy
 workflow remains available. See FM-D19 in `docs/design/structures.md`. Package: `src/fmeta/`.
 
 ## Session start

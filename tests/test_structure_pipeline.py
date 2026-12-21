@@ -24,7 +24,7 @@ def _config(directory, task, source, membrane=False):
     settings = {"fix_protein": False}
     if task == "apo-to-holo":
         settings.update(ligand_method="xml", ligand_xml=[BENZENE_XML], ligand_resname="BNZ")
-    data = dict(task=task, input=source, system=settings, membrane=membrane,
+    data = dict(task=task, input=source, system=settings, membrane=membrane, ensemble=False,
                 equilibration=dict(minimize_iterations=100, heating_ps=0.012, release_ps=0.008,
                                    free_ps=0.008, timestep_fs=1.0, seed=3),
                 run=dict(platform="CPU", replicas=1, length_ns=0.000032, timestep_fs=1.0,
@@ -130,3 +130,79 @@ def test_holo_to_apo_without_ligand_parameters(inputs, tmp_path, membrane):
     with pytest.raises(ValueError, match="equilibration changed"):
         cli(["-v", "run", str(work)])
     assert (directory / "checkpoint.zip").read_bytes() == checkpoint
+
+
+@pytest.mark.parametrize("task,membrane", [
+    ("holo-to-apo", False), ("apo-to-holo", False), ("holo-to-apo", True)])
+def test_directional_ensemble_challenges_and_replays(inputs, tmp_path, monkeypatch, task, membrane):
+    """Real CPU production, unbiased restarts and export. Only Boltz inference is replaced."""
+    from test_boltz import _prediction
+
+    protein, ligand = write_membrane_inputs(tmp_path) if membrane else inputs
+    forward = task == "apo-to-holo"
+    if forward:
+        boltz_config, calls = _prediction(inputs, tmp_path, monkeypatch)
+        source = boltz_config.to_dict()["input"]
+    else:
+        receptor = app.PDBFile(protein)
+        model = app.Modeller(receptor.topology, receptor.positions)
+        topology, positions = read_ligand(ligand, "BNZ")
+        model.add(topology, positions * unit.nanometer)
+        holo = tmp_path / "complex.pdb"
+        with holo.open("w") as handle:
+            app.PDBFile.writeFile(model.topology, model.positions, handle, keepIds=True)
+        source = dict(complex=holo.name, ligand_resname="BNZ")
+    path = Path(_config(tmp_path, task, source, membrane))
+    data = yaml.safe_load(path.read_text())
+    data["run"].update(replicas=2, length_ns=0.000048)
+    data["ensemble"] = dict(models=2, validation_repeats=2, candidates=6,
+                            pilot_ps=0.008, validation_ps=0.004)
+    path.write_text(yaml.safe_dump(data))
+    work = tmp_path / "ensemble"
+    args = ["-v", task, str(path), "-o", str(work), "--evaluate", str(protein)]
+    if not forward and not membrane:
+        args.extend(["--controls", "md"])
+    cli(args)
+    output = work / "structures"
+    doc = json.loads((output / "summary.json").read_text())
+    assert len(doc["structures"]) == len(list(output.glob("*.pdb"))) == 5
+    assert doc["n_frames"] == 24
+    assert len(doc["validation"]) == 6
+    assert all(len(item["repeats"]) == 2 for item in doc["validation"])
+    assert sum(r["mass"] for r in doc["structures"]) == pytest.approx(1)
+    assert doc["evaluation"]["input"]["ca_rmsd_nm"] < 0.001
+    assert len(doc["evaluation"]["structures"]) == 5
+    assert len(doc["starts"]) == (2 if forward else 1)
+    if forward:
+        assert len(calls) == 1
+        assert [s["source"]["boltz"]["model"] for s in doc["starts"]] == [2, 1]
+    elif membrane:
+        prepared = load_prepared(work / "starts/model_00")
+        assert prepared.selection.lipid.size and not prepared.selection.ligand.size
+        assert prepared.meta["pocket"]["kind"] == "contacts-water"
+    else:
+        assert len(json.loads((work / "controls/summary.json").read_text())["replicas"]) == 2
+        assert "contacts" in doc["structures"][0]
+    for item in doc["structures"]:
+        top, _ = read_structure(output / item["pdb"])
+        assert all(r.name in AMINO_CODES for r in top.residues())
+    def no_launch(*args, **kwargs):
+        pytest.fail("re-export must only use recorded validation")
+
+    monkeypatch.setattr("fmeta.ensemble.simulate", no_launch)
+    cli(["-v", "export", str(work)])
+    assert doc == json.loads((output / "summary.json").read_text())
+    if not membrane:
+        cli(args)
+        assert doc == json.loads((output / "summary.json").read_text())
+        if forward:
+            assert len(calls) == 1
+        with pytest.raises(ValueError, match="ensemble already exists"):
+            cli(["-v", "prepare", str(path), "-o", str(work)])
+        config = yaml.safe_load((work / "config.yaml").read_text())
+        config["evaluation"] = str(tmp_path / "missing.pdb")
+        (work / "config.yaml").write_text(yaml.safe_dump(config))
+        with pytest.raises((OSError, ValueError)):
+            cli(["-v", "export", str(work)])
+        assert "evaluation" not in json.loads((output / "summary.json").read_text())
+        assert len(list(output.glob("*.pdb"))) == 5

@@ -1,6 +1,13 @@
 # For a membrane, use an OPM-oriented Holo complex.
 task: holo-to-apo
 preset: soluble
+ensemble:
+  pocket_cv: contacts-water  # alternatively torsion-rg, or widths for manual pocket_groups
+  keep_metals: true
+  pilot_ps: 100
+  candidates: 10
+  validation_ps: 100
+  validation_repeats: 2
 input:
   complex: holo.pdb
   ligand_resname: BEN

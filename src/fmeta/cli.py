@@ -40,6 +40,11 @@ def _config_from_args(args) -> Config:
         if not isinstance(data, dict) or data.get("task", args.command) != args.command:
             raise ValueError(f"expected a {args.command} configuration")
         data["task"] = args.command
+        # Existing single-system work directories retain their original restart contract.
+        if "ensemble" not in data and not (Path(args.out) / "prepared/meta.json").is_file():
+            data["ensemble"] = True
+        if args.evaluate:
+            data["evaluation"] = str(Path(args.evaluate).resolve())
         source = dict(data.get("input") or {})
         for name in ("protein", "sequence", "msa", "ligand_smiles", "complex",
                      "ligand_resname", "ligand_chain", "ligand_resid", "ligand_icode"):
@@ -54,6 +59,8 @@ def _config_from_args(args) -> Config:
         if missing:
             raise ValueError(f"{args.command} requires input fields: {', '.join(missing)}")
         config = Config.from_dict(data, path.parent if path else Path.cwd())
+        if args.controls and not config.ensemble:
+            raise ValueError("--controls requires ensemble sampling")
     elif args.config:
         config = Config.load(args.config)
         if args.command == "binding" and config.task != "binding":
@@ -170,6 +177,9 @@ def cmd_equilibrate(args) -> None:
         d1, d2 = summary["pocket_distances_nm"]
         print(f"equilibrated pocket widths: {d1:.4f} and {d2:.4f} nm")
         return
+    if "pocket_cvs" in summary:
+        print("equilibrated pocket CVs:", summary["pocket_cvs"])
+        return
     print(f"funnel wall energy during the free stage: mean {summary['wall_energy_mean']:.3f} kJ/mol"
           f" ({'ok' if summary['wall_ok'] else 'TOO HIGH: widen the funnel'})")
 
@@ -187,6 +197,12 @@ def cmd_run(args) -> None:
 
 def cmd_status(args) -> None:
     from .workflow import format_status, status_table
+    starts = sorted(Path(args.workdir).glob("starts/model_*/config.yaml"))
+    if starts:
+        for config in starts:
+            print(config.parent.name)
+            print(format_status(status_table(config.parent)))
+        return
     print(format_status(status_table(args.workdir)))
 
 
@@ -199,19 +215,32 @@ def cmd_analyze(args) -> None:
 
 def _show_structures(result, workdir):
     print(f"{result['task']}: {result['n_eligible']} eligible frames of {result['n_frames']}")
+    if "reliability" in result:
+        print(f"Selection: {result['selection']} ({result['reliability']})")
+        for warning in result["warnings"]:
+            print(f"Warning: {warning}")
     for row in result["structures"]:
-        print(f"{Path(workdir) / 'structures' / row['pdb']}   {row['potential_kj_mol']:.3f} kJ/mol")
+        path = Path(workdir) / "structures" / row["pdb"]
+        if "mass" in row:
+            print(f"{path}   estimated mass {row['mass']:.3f}   stable {row['stability_passed']}")
+        else:
+            print(f"{path}   {row['potential_kj_mol']:.3f} kJ/mol")
 
 
 def cmd_export(args) -> None:
+    from .generation import replay
     from .structures import export_structures
-    _show_structures(export_structures(args.workdir), args.workdir)
+    export = replay if (Path(args.workdir) / "starts").is_dir() else export_structures
+    _show_structures(export(args.workdir), args.workdir)
 
 
 def cmd_pipeline(args) -> None:
     from .workflow import format_summary, run_all
     config = _config_from_args(args)
-    result = run_all(config, args.out)
+    if getattr(args, "controls", None):
+        result = run_all(config, args.out, controls=args.controls)
+    else:
+        result = run_all(config, args.out)
     if config.task == "binding":
         print(format_summary(result))
     else:
@@ -449,6 +478,8 @@ def main(argv=None) -> None:
                               ("holo-to-apo", "remove the selected ligand and sample the pocket")):
         sub = commands.add_parser(task, help=description)
         _add_setup_options(sub, task)
+        sub.add_argument("--evaluate", metavar="PDB", help="compare against a held-out target after selection")
+        sub.add_argument("--controls", choices=("md", "metals"), help="add matched ordinary MD or a metal comparison")
         sub.set_defaults(func=cmd_pipeline, ligand_xml=None)
 
     sub = commands.add_parser("binding", help="prepare, equilibrate, run and analyse binding free energy")

@@ -59,6 +59,8 @@ log = logging.getLogger(__name__)
 
 def prepare_stage(config: Config, workdir, device: Optional[int] = None) -> Prepared:
     workdir = Path(workdir)
+    if (workdir / "starts").exists():
+        raise ValueError("an ensemble already exists here, rerun its original directional command")
     out = workdir / "prepared"
     if (out / "meta.json").exists():
         previous = checked_meta(out, config, check_inputs=True)
@@ -269,6 +271,8 @@ def _run(config: Config, workdir: Path, directory: Path, replica: int, device: O
     if config.task != "binding":
         conditions.update(task=config.task, structure_id=prepared.meta["structure_id"])
     seed = run_cfg.seed + 1000 * replica + (walker or 0) if run_cfg.seed else 0
+    if seed and config.ensemble:
+        seed = (seed - 1 + 10_000_019 * config.ensemble.model_index) % 2147483646 + 1
     integrator = build(backend, system, temperature, run_cfg.friction, dt, seed, box=box, bias=bias)
     simulation = app.Simulation(prepared.topology, system, integrator, platform, properties)
     simulation.context.setState(state)
@@ -550,7 +554,12 @@ def format_summary(summary: dict) -> str:
     return "\n".join(lines)
 
 
-def run_all(config: Config, workdir) -> dict:
+def run_all(config: Config, workdir, *, controls=False) -> dict:
+    if config.ensemble:
+        from .generation import generate
+        return generate(config, workdir, controls=controls)
+    if (Path(workdir) / "starts").exists():
+        raise ValueError("an ensemble already exists here, use its original command or choose a new directory")
     # the membrane build and the equilibration use the first device of the run
     device = resolve_devices(config.run.mode, config.run.gpus, config.run.platform)[0]
     prepare_stage(config, workdir, device)

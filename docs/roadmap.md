@@ -5,10 +5,12 @@ with OpenMM metadynamics. Retain the existing binding free energy workflow.
 
 ## R12 — Apo and Holo structure generation (implemented in draft PR #6)
 
-Offline Boltz-2 prediction, OPM alignment, funnel or pocket-distance metadynamics,
-five low-energy protein structures and reproducible restart. See
+Directional commands handle offline Boltz-2 prediction when needed, OPM alignment,
+pilot-calibrated funnel or pocket metadynamics, five reweighted representatives,
+independent stability checks, optional MD controls and restart. Full-system
+energy ranking remains available with `ensemble: false`. See
 [FM-D19](design/structures.md) and the [implementation plan](plans/2026-12-21-apo-holo.md).
-The [short GPU checks](../examples/structures/README.md#gpu-observations-on-2026-12-21)
+The earlier single-system [short GPU checks](../examples/structures/README.md#gpu-observations-on-2026-12-21)
 exercise both directions. The [5 × 100 ns trypsin results](../examples/structures/production.md)
 show weak agreement between energy rank and structural accuracy.
 

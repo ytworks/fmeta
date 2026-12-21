@@ -1,6 +1,13 @@
 # For a membrane, use an OPM-oriented Apo structure. Paths are relative to this file.
 task: apo-to-holo
 preset: soluble
+ensemble:
+  models: 5
+  keep_metals: true
+  pilot_ps: 100
+  candidates: 10
+  validation_ps: 100
+  validation_repeats: 2
 input:
   protein: apo.pdb
   sequence: protein.fasta
