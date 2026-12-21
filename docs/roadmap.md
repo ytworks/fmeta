@@ -9,7 +9,8 @@ Offline Boltz-2 prediction, OPM alignment, funnel or pocket-distance metadynamic
 five low-energy protein structures and reproducible restart. See
 [FM-D19](design/structures.md) and the [implementation plan](plans/2026-12-21-apo-holo.md).
 The [short GPU checks](../examples/structures/README.md#gpu-observations-on-2026-12-21)
-exercise both directions. Sampling accuracy across targets remains to be assessed.
+exercise both directions. The [5 × 100 ns trypsin results](../examples/structures/production.md)
+show weak agreement between energy rank and structural accuracy.
 
 ## Done (2026-11-15, PR #1)
 

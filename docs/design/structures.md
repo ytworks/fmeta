@@ -2,7 +2,8 @@
 
 ### FM-D19 — Generate protein conformations in the input coordinate frame
 
-Status: Accepted (owner request, 2026-12-21). Sampling quality awaits validation.
+Status: Accepted (owner request, 2026-12-21). The [trypsin comparison](../../examples/structures/production.md)
+shows substantial pocket distortion after ligand removal. Broader validation remains open.
 
 The task selects the experiment. Older configurations continue to mean binding
 free energy. The two new tasks keep the same production defaults of five independent

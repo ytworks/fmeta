@@ -31,10 +31,10 @@ R12 implemented in draft PR #6 (2026-12-21). FM-D19 accepted. CPU tests in the
 official image covered both structure pipelines, membrane placement and legacy
 binding and walker behaviour. GPU checks began after the previous task stopped
 with owner approval. Offline Boltz-2 produced five 2PTN complexes. The two
-trypsin runs resumed from binary checkpoints on copies. The short runs in
-`examples/structures/README.md` test the workflow. Accuracy of the five
-candidates and coverage over five 100 ns replicas remain unverified. All GPU
-jobs from this verification have finished.
+trypsin runs resumed from binary checkpoints on copies. Both trypsin tasks
+completed 5 × 100 ns with cuPotential. The exports were farther from the
+experimental target than the starting model in both directions. The pocket
+opened substantially after BEN removal. The OPM 5MZJ production run is in progress.
 Decisions: `docs/design/engine.md` (FM-D1..D18 Accepted; FM-D2, D4,
 D5, D6, D7 and D9 to D18 amended since, see the Change Log). Merged: PR #1 (d4041f9; plan
 `docs/plans/2026-11-15-gpu-validation-modes-benchmarks.md`) and PR #3 (c163eb2, `src/` as
@@ -104,6 +104,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   for CUDA 13.4 (FM-D13, fifth amendment).
 
 ## Change Log
+
+### 2026-12-21 — [progress] R12, trypsin at 5 × 100 ns
+- What: evaluated 50,000 frames in each direction against the opposite crystal. The five selected PDBs averaged 0.0964 nm global and 0.1051 nm pocket Cα RMSD to 3PTB, 0.2775 and 0.6231 nm to 2PTN. The two crystals differ by just 0.0096 nm globally.
+- Why: check structural accuracy separately from successful execution. On this pair, energy rank predicts little about crystal agreement.
+- Refs: FM-D19, PR #6, examples/structures/production.md.
 
 ### 2026-12-21 — [progress] R12, both GPU back ends and short structure runs
 - What: all 20 gates passed on both back ends at 9440fbf. Three 1 ns runs with cuPotential exported five aligned protein PDBs each, both ways for trypsin and Holo to Apo for OPM 5MZJ with Na and 484 POPC. Recomputing each final potential without bias or walls reproduced its logged value.

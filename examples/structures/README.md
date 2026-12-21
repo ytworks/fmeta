@@ -5,6 +5,9 @@ production snapshot every 10 ps. The normal equilibration stages are retained.
 Omit the `run` block for five 100 ns replicas, saved every 100 ps. Start a fresh
 work directory when changing the inputs or the sampling protocol.
 
+See [production results at 5 × 100 ns](production.md) for the comparison
+of the five selected trypsin structures with the experimental targets.
+
 ## Trypsin with benzamidine, Apo to Holo
 
 Copy the [configuration](trypsin/apo-to-holo.yaml) to `runs/structures/trypsin/`.
