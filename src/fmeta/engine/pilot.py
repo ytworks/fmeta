@@ -1,0 +1,95 @@
+"""An unbiased control from the equilibrated state, before any production hills."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import replace
+
+import numpy as np
+import openmm as mm
+import openmm.unit as unit
+
+from ..funnel.geometry import compute_cvs
+from ..system.alignment import superposition
+from ..system.imaging import _wrap
+from .pocket import pocket_from_dict
+from .unbiased import simulate
+
+
+def adapt(settings, values):
+    """Limit initial forcing, avoid a narrow kernel on an unresolved pilot signal.
+
+    One observed SD per hill width, bounded around the configured scale. A short
+    pilot cannot measure the full range. A poorly resolved CV gets smaller hills.
+    These heuristics are proposals for sampling, not a variance estimator for the PMF.
+    """
+    values = np.asarray(values, dtype=float)
+    if values.ndim != 2 or values.shape[1] != 2 or not np.isfinite(values).all() or len(values) < 2:
+        raise ValueError("pilot calibration needs at least two finite CV samples")
+    widths = np.array([settings.sigma_s, settings.sigma_rho])
+    spread = values.std(axis=0, ddof=1)
+    a, b = np.clip(spread, widths * 0.5, widths * 2.0)
+    scale = float(np.clip(np.min(spread / widths), 0.25, 1.0))
+    return replace(settings, sigma_s=float(a), sigma_rho=float(b),
+                   height=min(settings.height, 0.2 * settings.kT) * scale)
+
+
+def _key(config, meta, initial):
+    return dict(structure_id=meta["structure_id"], state_sha256=hashlib.sha256(initial).hexdigest(),
+                pilot_ps=config.ensemble.pilot_ps, adapt_bias=config.ensemble.adapt_bias)
+
+
+def calibrated(workdir, config, meta, initial):
+    """Recompute all parameters from the original settings and the recorded pilot."""
+    if config.ensemble is None:
+        return config.metad
+    path = workdir / "equil" / "pilot.json"
+    record = json.loads(path.read_text())
+    if record["source"] != _key(config, meta, initial):
+        raise ValueError("pilot belongs to another system or equilibration")
+    bias = adapt(config.metad, record["cvs"]) if config.ensemble.adapt_bias else config.metad
+    if bias.to_dict() != record["bias"]:
+        raise ValueError("inconsistent pilot calibration")
+    return bias
+
+
+def run_pilot(workdir, config, prepared, initial, device):
+    meta = prepared.meta
+    path = workdir / "equil" / "pilot.json"
+    if path.exists():
+        calibrated(workdir, config, meta, initial)
+        return
+    if any(workdir.glob("rep*/run.yaml")):
+        raise ValueError("cannot recalibrate a system with recorded production")
+    state = mm.XmlSerializer.deserialize(initial.decode())
+    xyz = state.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
+    box = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.nanometer)
+    indices = meta["fit_atoms"]
+    site = np.isin(indices, meta["pocket_atoms"])
+    if not site.any():
+        raise ValueError("the input reference must cover at least one pocket Cα for the pilot")
+    values, drift = [], []
+    pocket = pocket_from_dict(meta["pocket"]) if prepared.funnel is None else None
+    seed = config.run.seed
+    if seed:
+        seed = (seed + 97531) % 2147483646 + 1
+    for coords, lattice, _backend in simulate(prepared, config, xyz, box, config.ensemble.pilot_ps, seed, device,
+                                              samples=100):
+        if pocket is not None:
+            values.append(pocket.evaluate(coords, lattice))
+        else:
+            # Without the funnel wall, ligand and protein can cross the box independently.
+            ligand = prepared.selection.ligand
+            delta = (coords[ligand].mean(0) - coords[indices][site].mean(0))[None, :]
+            coords[ligand] += (_wrap(delta, lattice) - delta)[0]
+            values.append(compute_cvs(prepared.funnel, coords))
+        rot, trans, rmsd = superposition(coords[indices], xyz[indices])
+        diff = (coords[indices] @ rot.T + trans - xyz[indices])[site]
+        drift.append([rmsd, float(np.sqrt(np.mean(np.sum(diff**2, axis=1))))])
+    cfg = adapt(config.metad, values) if config.ensemble.adapt_bias else config.metad
+    record = dict(source=_key(config, meta, initial), seed=seed, backend=_backend, cvs=values,
+                  bias=cfg.to_dict(), global_and_pocket_drift_nm=drift)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n")
+    temp.replace(path)

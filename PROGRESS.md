@@ -106,6 +106,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 
 ## Change Log
 
+### 2026-12-21 — [progress] R12, unbiased pilot and representative estimators
+- What: Recorded independent unrestrained pilot CVs and bounded the WT hill scales. Added pre-hill replay, diagnostics, weighted medoid search and a held-out structure evaluator.
+- Why: Separate exploration, reproduction across independent replicas and checks against a held-out target.
+- Refs: PR #6, FM-D19, src/fmeta/engine/pilot.py, src/fmeta/analysis/representatives.py.
+
 ### 2026-12-21 — [progress] R12, multi-model inputs and pocket observables
 - What: Added offline model ranking, structural metal retention, temporary contact restraints and contact/water or torsion/radius CVs. Kept the original width CVs. New local solvent CV uses short periodic interactions.
 - Why: Use more starting poses and probe local rearrangements and hydration after ligand removal. Test the new forces in isolation before GPU validation.

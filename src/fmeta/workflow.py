@@ -158,7 +158,12 @@ def equilibrate_stage(config: Config, workdir, device: Optional[int] = None) -> 
     out.mkdir(parents=True, exist_ok=True)
     prepared = load_prepared(workdir, config)
     if config.task != "binding" and (out / "state.xml").exists():
-        return _check_equilibration(out, prepared.meta, (out / "state.xml").read_bytes())
+        initial = (out / "state.xml").read_bytes()
+        prior = _check_equilibration(out, prepared.meta, initial)
+        if config.ensemble:
+            from .engine.pilot import run_pilot
+            run_pilot(workdir, config, prepared, initial, device)
+        return prior
     platform, properties = select_platform(config.run.platform, config.run.precision, device)
     result = equilibrate(prepared, platform, properties, config.equilibration)
 
@@ -199,6 +204,9 @@ def equilibrate_stage(config: Config, workdir, device: Optional[int] = None) -> 
     temp = out / "state.xml.tmp"
     temp.write_bytes(state)
     temp.replace(out / "state.xml")
+    if config.ensemble:
+        from .engine.pilot import run_pilot
+        run_pilot(workdir, config, prepared, state, device)
     return summary
 
 
@@ -244,11 +252,15 @@ def _run(config: Config, workdir: Path, directory: Path, replica: int, device: O
     # asked before the first context of this process, for the memory that the run adds
     gpus_before = visible_gpus() if run_cfg.platform == "auto" or run_cfg.platform in GPU_PLATFORMS else None
     platform, properties = select_platform(run_cfg.platform, run_cfg.precision, device)
+    settings = config.metad
+    if config.ensemble:
+        from .engine.pilot import calibrated
+        settings = calibrated(workdir, config, prepared.meta, initial)
     if prepared.funnel is None:
         pocket = pocket_from_dict(prepared.meta["pocket"])
-        bias = PocketBias(system, pocket, config.metad, platform=platform.getName())
+        bias = PocketBias(system, pocket, settings, platform=platform.getName())
     else:
-        bias = FunnelBias(system, prepared.funnel, config.metad, platform=platform.getName())
+        bias = FunnelBias(system, prepared.funnel, settings, platform=platform.getName())
     box = state.getPeriodicBoxVectors()
     backend = resolve(requested, platform.getName(), run_cfg.precision, system, box, parts)
     if backend.reason:
