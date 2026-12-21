@@ -4,6 +4,8 @@ This retrospective study reuses the [three runs at 9e1e31f](ensemble-production.
 It changes no production settings. All comparisons used CPU replay of saved data.
 Replaying the bias history, eligibility tests and cached validation decisions
 reproduced all 15 original frame IDs in order.
+The [full-trajectory comparison](ensemble-windows.md) also tests opening
+the candidate window to all 100 ns in both trypsin directions.
 
 **The evidence supports keeping the short stability checks. It does not
 establish a universally better ranking.** On reverse trypsin, requiring
