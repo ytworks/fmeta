@@ -68,7 +68,7 @@ scripts/in_docker.sh --gpus 0 fmeta holo-to-apo \
 順方向の例には `--evaluate runs/trypsin/3ptb.pdb`、逆方向には `--evaluate runs/trypsin/2ptn.pdb` を追加します。比較対象は5件を確定した後に読み込みます。`summary.json` の `evaluation` で入力、系構築後、平衡化後、出力5件それぞれの全体・ポケット Cα RMSD を確認できます。
 
 - `ca_improvement_nm` と `pocket_ca_improvement_nm` は「入力と実験構造の RMSD − 候補と実験構造の RMSD」です。正なら実験構造に近づき、負なら遠ざかりました。入力の RMSD が 0.01 nm 未満の場合は相対改善率を表示しません。1 nm は 10 Å です。
-- トリプシンのように入力と比較対象が元から近い場合、候補の RMSD が 1 Å 未満でも、出発点より遠ざかることがあります。[従来の全系ポテンシャル順での結果](examples/structures/production.md)と[再重み付けの試行](examples/structures/selection.md)は、今回の既定手順の精度を示す結果には使えません。
+- トリプシンのように入力と比較対象が元から近い場合、候補の RMSD が 1 Å 未満でも、出発点より遠ざかることがあります。[新方式の短いGPU検証](examples/structures/README.md#gpu-checks-of-the-ensemble-workflow)では、全体の Cα RMSD が入力の 0.096 Å から、Apo → Holo で平均 0.766 Å、Holo → Apo で平均 0.749 Å に増えました。各方向とも1レプリカ × 1 ns で、入力より実験構造から遠ざかりました。[従来の5レプリカ × 100 ns の結果](examples/structures/production.md)と[再重み付けの試行](examples/structures/selection.md)は旧方式の記録です。
 - `--controls md` は同じ長さの通常 MD を追加し、両手法の軌跡平均を `controls/summary.json` に記録します。`--controls metals` はさらに対象金属の保持・除去の両条件を実行し、`controls/metals.json` にまとめます。本計算の総時間は既定の500 ns に対して、それぞれ計1,000 ns、2,000 ns です。どちらも任意です。
 
 ### 中断と再出力

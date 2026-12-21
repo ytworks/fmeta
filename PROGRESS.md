@@ -27,8 +27,9 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 
 ## Current Status
 
-R12 in draft PR #6. FM-D19 amended. Both directional workflows passed short
-CPU tests with a fixed forward prediction. New GPU checks await owner approval.
+R12 in draft PR #6. FM-D19 amended. Both GPU gates and both 1 ns trypsin
+workflows passed on 9e1e31f. Compared with the input, both directions increased
+the mean RMSD to the target. The new ensemble has no 5 × 100 ns results yet.
 Earlier GPU checks covered single-system energy ranking. Offline Boltz-2
 produced five 2PTN complexes. Both trypsin tasks and
 OPM 5MZJ with 484 POPC completed 5 × 100 ns with cuPotential. All 15 exports
@@ -71,11 +72,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 | GPU plan M6: GPCR example (R3) | `examples/a2a_theophylline` (OPM file of 5MZJ): builds without a workaround (221110 atoms, gap LEU208–GLU219 capped, sodium ion kept, 4 disulfide bonds, funnel into the extracellular water, no error in the validation); equilibrated with the 2 ns free stage; membrane production works (5 replicas on one GPU with MPS, about 506 ns/day in total). That run (former default bias) was stopped at about 11 ns when the defaults changed. Run again from its README with the defaults (5 × 40 ns, 47e84f7, 221101 atoms, the five replicas on one GPU with MPS at 106–107 ns/day each, exit 0, one `docker stop` and the same command): dG0 −18.64 kJ/mol (−4.45 kcal/mol), 95% interval −33.31 to −3.97, replicas −33.60 to −4.60, rebinding events 2, 7, 1, 3, 9; the measurement on the simulated construct is −33.0 kJ/mol, all measurements −33.0 to −27.0, inside the interval at its lower end. The site is closed for a 0.3 nm probe in the crystal structure; theophylline left and came back in every replica. R3 is closed. Reported as measured in the README. At 100 ns with the default back end (PR #5, b3a4a26, 221122 atoms, one replica per GPU on five GPUs, every replica cuPotential with force and integrator, 100 000 hills, return code 0): dG0 −17.99 kJ/mol (−4.30 kcal/mol), 95% interval −38.91 to 2.92, replicas −41.95 to 1.68; all measurements inside the interval; the same runs cut at 40 ns −9.72 (+8.92 ± 5.91 from the OpenMM run of 40 ns) |
 | GPU plan M7: benchmark runs (R10) | Pilots (3 ligands per set, 5 × 20 ns, former default bias, commits eeb5302 and f2ea653): the TYK2 pilot is complete (15 runs) and its report is committed as a pilot (`bench/reports/2026-11-16-45055cc99-tyk2`: dG0 −18.96, −11.14 and −23.71 kJ/mol for ejm_44, ejm_31 and ejm_46 against −31.05, −39.92 and −47.32 from experiment; 95% intervals 19 to 62 kJ/mol wide); the A2A pilot is complete (15 runs) and its report is committed as a pilot (`bench/reports/2026-11-16-80bf2209b-a2a`: dG0 −52.81, −65.99 and −90.40 kJ/mol for 4q, 4d and 4e D against −37.18, −43.95 and −50.52 from experiment; 95% intervals 29 to 76 kJ/mol wide; 9 of the 15 replicas left the site once in the 20 ns, 1 of them came back, 6 never left). Both pilot reports hold the headline of the first amendment of FM-D9 (from the samples; `bench/reports/README.md`). The whole sets ran with the defaults from 47e84f7 in fresh work directories (TYK2 10 ligands, A2A 8 ligands, 5 × 40 ns, 90 replicas, every one to its end, both exit 0); reports by the code of 7386d28: `bench/reports/2026-11-16-7386d2881-tyk2` and `-a2a`. Agreement with experiment in kcal/mol, fmeta / FEP+. TYK2: MUE 3.60 / 0.37, offset removed 1.81 / 0.35, Pearson r 0.15 / 0.96; every ligand above experiment (+1.0 to +6.9); experiment inside the 95% interval for 5 of 10; 47 of 50 replicas with a return to the site. A2A: MUE 4.34 / 0.74, offset removed 3.49 / 0.79, Pearson r 0.57 / 0.79; 6 of 8 below experiment (4d −12.0, 4e D −9.3); experiment inside the interval for 7 of 8; 25 of 40 replicas without a return. Intervals 4.3 to 16.4 (TYK2) and 7.0 to 28.9 kcal/mol (A2A) wide against experimental spans of 4.3 and 3.2. R10 is closed. Reported as measured (set READMEs, `README.md`) |
 
-- All 20 GPU gates passed on each back end on clean 9440fbf, including 17 GPU tests
+- All 20 GPU gates passed on each back end on clean 9e1e31f, including 21 GPU tests
   and the 19 individual items of `fmeta check`. Both records used the official MD
   image on two GPUs, driver 595.112.07, compatibility `libcuda` 615.71.10.
-  - `bench/results/2026-12-21-9440fbf74-cupotential-gpu-gates.json` (default `auto`)
-  - `bench/results/2026-12-21-9440fbf74-gpu-gates.json` (explicit `openmm`)
+  - `bench/results/2026-12-21-9e1e31f1e-cupotential-gpu-gates.json` (default `auto`)
+  - `bench/results/2026-12-21-9e1e31f1e-gpu-gates.json` (explicit `openmm`)
 - Review of PR #1: three rounds, 9 findings, each fixed in its own commit (FM-D5, FM-D9, FM-D10,
   FM-D11, FM-D15); all 9 threads answered and resolved.
 - Function checks on real systems (783ecff, GPU, short runs): every function of PR #1 that the
@@ -83,7 +84,7 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 - Other checks on `main`, in its image (lock d061e45a…): `ruff check .` and `pytest` (175
   passed) on d4041f9. Operation on a CPU platform is not guaranteed (owner, 2026-11-16, FM-D12):
   `fmeta check --platform CPU` last ran on the source of 2c4ad4e.
-- All four CI jobs passed on 9440fbf, including the offline Boltz-2 compiler check.
+- All four CI jobs passed on 9e1e31f, including the offline Boltz-2 compiler check.
 - Not verified yet:
   - a binding free energy of a real system with a narrow interval (95% intervals in kJ/mol:
     trypsin −66.9 to 10.4 and −80.5 to −7.6 in two runs, and the value depends on the bias
@@ -104,6 +105,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   for CUDA 13.4 (FM-D13, fifth amendment).
 
 ## Change Log
+
+### 2026-12-21 — [progress] R12, GPU gates and short directional checks
+- What: All 20 gates passed with each back end on clean 9e1e31f. Real offline prediction and both trypsin directions ran on cuPotential, including 12 unbiased candidate checks each and matched ordinary MD.
+- Why: Confirm GPU operation and measure movement relative to the input. The mean of five was farther from the target in both 1 ns trials.
+- Refs: PR #6, FM-D19, bench/results/index.json (9e1e31f), examples/structures/README.md.
 
 ### 2026-12-21 — [progress] R12, directional workflows and controls
 - What: Integrate pilot calibration, WT medoids, unbiased validation, held-out metrics, optional MD and metal controls, and ensemble replay.

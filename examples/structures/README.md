@@ -99,6 +99,57 @@ Compare `evaluation.input` with `evaluation.structures` in `structures/summary.j
 Positive `ca_improvement_nm` and `pocket_ca_improvement_nm` indicate movement
 toward the held-out target. A small final RMSD alone cannot demonstrate improvement.
 
+## GPU checks of the ensemble workflow
+
+On commit `9e1e31f` we ran the three short configurations above with
+cuPotential. Each used one 1 ns trajectory, 100 production frames, six
+candidate frames and two independent 10 ps checks per candidate. Only one
+replica contributes to each estimate, so the reliability flag is
+`exploratory`. The offline Boltz-2 run produced five models from the local
+four-row MSA. This short configuration used the highest confidence model.
+Both trypsin systems retained Ca. The reverse runs used pocket contact and
+water coordination CVs.
+
+### Comparison with held-out trypsin structures
+
+All RMSDs in this table are in Å after fitting the same 223 Cα atoms.
+The pocket columns use 14 residues for the predicted site and 13 for the
+crystallographic site. Each row uses a fixed site across the four stages.
+The input is the original experimental structure. The prepared stage
+includes Boltz-2 in the forward direction.
+
+| Direction and target | Metric | Input | Prepared | Equilibrated | Mean of five |
+|---|---|---:|---:|---:|---:|
+| Apo → Holo, 3PTB | Global | 0.096 | 0.218 | 0.808 | 0.766 |
+| Apo → Holo, 3PTB | Pocket | 0.182 | 0.139 | 0.524 | 0.607 |
+| Holo → Apo, 2PTN | Global | 0.096 | 0.096 | 0.859 | 0.749 |
+| Holo → Apo, 2PTN | Pocket | 0.184 | 0.184 | 0.544 | 0.673 |
+
+**Neither direction improved agreement relative to the original input.**
+All six candidates in each direction passed both short stability checks.
+This checks resistance to short-term drift. It cannot establish accuracy
+against a crystal structure. Both pairs of time windows disagreed by more
+than 0.25 in total variation, and the second-half effective sample sizes
+were only 8.79 and 11.59. These short results do not establish convergence
+or measure a gain over the earlier 5 × 100 ns protocol.
+
+### Matched ordinary MD
+
+We repeated the commands with `--controls md` and the held-out targets.
+The original energy logs, five PDBs, ranking CSV and selection summary for
+each direction retained identical checksums. These **unweighted averages
+over all 100 frames** use the same equilibrated start and output schedule
+in each pair. They measure a different quantity from the five selected
+representatives above. Lower RMSD means closer to the target.
+
+| Direction | Ordinary MD global / pocket (Å) | MetaD global / pocket (Å) |
+|---|---:|---:|
+| Apo → Holo | 0.768 / 0.638 | 0.806 / 0.738 |
+| Holo → Apo | 0.884 / 0.719 | 0.776 / 0.668 |
+
+The ordering changes with direction. More independent replicas are needed
+to distinguish the effect of the bias from variation between trajectories.
+
 ## GPU observations on 2026-12-21
 
 These observations used the earlier single-system, full-potential workflow.

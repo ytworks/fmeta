@@ -70,7 +70,7 @@ the coordinates before replacing any prior results.
 
 ### FM-D19 amendment — Independent starting models and local pocket observables
 
-Status: Accepted for CPU testing, pending GPU validation.
+Status: Accepted. [Short GPU checks](../../examples/structures/README.md#gpu-checks-of-the-ensemble-workflow) exercised the default workflows. Accuracy remains open.
 
 The direction determines the command, inputs and model requirements. For forward
 ensembles, prepare the selected Boltz-2 models separately in confidence order
@@ -91,7 +91,7 @@ distances, switched to zero by 0.5 nm within half the cell widths. A molecule
 crossing a box face must still contribute to the hydration shell, without bonding
 all water to the protein. This narrow exception does not affect the funnel.
 The test cases use explicit analytical references and finite differences.
-Sampling accuracy and GPU performance of the new pairs remain unverified.
+The short checks exercised contacts and hydration. The alternative torsion and radius pair still needs real-system GPU validation.
 
 ### Pilot and production
 

@@ -170,6 +170,26 @@
    "gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
    "all_passed": true,
    "backend": "openmm"
+  },
+  {
+   "file": "2026-12-21-9e1e31f1e-cupotential-gpu-gates.json",
+   "date": "2026-12-21",
+   "commit": "9e1e31f1eb538c5e7cb598994aea44544cb17002",
+   "dirty": false,
+   "gpus": 2,
+   "gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+   "all_passed": true,
+   "backend": "cupotential"
+  },
+  {
+   "file": "2026-12-21-9e1e31f1e-gpu-gates.json",
+   "date": "2026-12-21",
+   "commit": "9e1e31f1eb538c5e7cb598994aea44544cb17002",
+   "dirty": false,
+   "gpus": 2,
+   "gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+   "all_passed": true,
+   "backend": "openmm"
   }
  ]
 }
