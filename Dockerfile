@@ -81,6 +81,14 @@ COPY docker/boltz.lock /opt/fmeta/boltz.lock
 ARG BOLTZ_SHA256
 LABEL fmeta.boltz.sha256="$BOLTZ_SHA256"
 ENV BOLTZ_CACHE=/opt/boltz-cache
+# Triton builds its CUDA driver extension at first use. Keep the compiler and
+# C headers in the inference target only. Python.h comes from boltz-python.
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+USER $MAMBA_USER
+RUN --mount=type=bind,source=docker/check_boltz.py,target=/tmp/check_boltz.py \
+    /opt/boltz/bin/python /tmp/check_boltz.py
 RUN /opt/boltz/bin/boltz --help
 
 # Keep ordinary MD builds small, including the legacy CI and publish workflows.

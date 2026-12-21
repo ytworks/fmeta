@@ -30,7 +30,8 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 R12 in progress (2026-12-21, PR #6). FM-D19 accepted. MD image on CPU, 245 default
 tests passed plus both structure pipelines, membrane placement, the binding pipelines
 and the long walker tests. OPM 5MZJ prepared after TEP removal with Na and POPC.
-Real inference and validation with both GPU back ends await permission.
+GPU validation authorised after the other task stopped. Offline Boltz-2 produced five
+2PTN complexes with the compiler fix. Both GPU gate records and example audits in progress.
 Decisions: `docs/design/engine.md` (FM-D1..D18 Accepted; FM-D2, D4,
 D5, D6, D7 and D9 to D18 amended since, see the Change Log). Merged: PR #1 (d4041f9; plan
 `docs/plans/2026-11-15-gpu-validation-modes-benchmarks.md`) and PR #3 (c163eb2, `src/` as
@@ -115,6 +116,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   (protocol 3; FM-D13, amendments of 2026-11-17); its driver is not raised (owner).
 
 ## Change Log
+
+### 2026-12-21 — [progress] R12, offline Triton compilation
+- What: add GCC and libc headers to the structures target, exercise Triton's compiler during the build and in offline CI. Reproduced the failure on the old image. The new image passed the probe and real inference with the local alignment and network disabled.
+- Why: Boltz CLI import succeeded without a compiler, but Triton builds its driver extension on first GPU use.
+- Refs: FM-D19, Dockerfile, docker/check_boltz.py, PR #6.
 
 ### 2026-12-21 — [progress] R12, short examples and CPU preparation of OPM 5MZJ
 - What: add trypsin and A2A examples and a structure-first quick start. On CPU, removed TEP A:2401 from 5MZJ, retained sodium and built a POPC bilayer with 10 pocket residues.

@@ -26,6 +26,13 @@ local alignment. Its `work/boltz/` directory holds the prediction manifest and
 models. The aligned complex is in `work/inputs/protein.cif` and `ligand.sdf`.
 The initial binding site is defined by the selected prediction.
 
+For a cached image built before the Triton compiler was included, rebuild once
+and verify the runtime toolchain without inference or a GPU.
+
+```bash
+scripts/in_docker.sh --build --boltz "$cache" /opt/boltz/bin/python docker/check_boltz.py
+```
+
 ## A2A receptor in POPC, Holo to Apo
 
 Use the original OPM complex, including the sodium ion. The existing example's

@@ -81,6 +81,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/models"
           scripts/in_docker.sh --build --boltz "$RUNNER_TEMP/models" bash -ec '
             test ! -e /sys/class/net/eth0
+            /opt/boltz/bin/python docker/check_boltz.py
             /opt/boltz/bin/boltz predict --help
             python -c "import openmm, fmeta, numpy; assert numpy.__version__.startswith(\"2.\")"
           '
