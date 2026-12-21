@@ -5,6 +5,31 @@ Older `PROGRESS.md` Change Log entries, newest first. Frozen: insert only at the
 
 <!-- ARCHIVE-INSERT-POINT -->
 
+### 2026-12-21 — [progress] R12, OPM production and ensemble selection trial
+- What: checked the 50,000 membrane frames and five exports (0.2103 nm mean Cα RMSD to input). Tested reweighted medoids, time windows and held-out replicas in all three cases. The product still ranks by full-system potential.
+- Why: test whether the five frames cover reproducible conformations. The trypsin replicas favored different groups in both directions. Equilibrium populations remain unverified.
+- Refs: FM-D19, PR #6, examples/structures/production.md, examples/structures/selection.md.
+
+### 2026-12-21 — [progress] R12, trypsin at 5 × 100 ns
+- What: evaluated 50,000 frames in each direction against the opposite crystal. The five selected PDBs averaged 0.0964 nm global and 0.1051 nm pocket Cα RMSD to 3PTB, 0.2775 and 0.6231 nm to 2PTN. The two crystals differ by just 0.0096 nm globally.
+- Why: check structural accuracy separately from successful execution. On this pair, energy rank predicts little about crystal agreement.
+- Refs: FM-D19, PR #6, examples/structures/production.md.
+
+### 2026-12-21 — [progress] R12, both GPU back ends and short structure runs
+- What: all 20 gates passed on both back ends at 9440fbf. Three 1 ns runs with cuPotential exported five aligned protein PDBs each, both ways for trypsin and Holo to Apo for OPM 5MZJ with Na and 484 POPC. Recomputing each final potential without bias or walls reproduced its logged value.
+- Why: check the full pipeline, ranking and restart on experimental inputs. The short trypsin comparison gives no evidence that the five lowest potentials improve agreement with experiment.
+- Refs: FM-D19, PR #6, bench/results/index.json (9440fbf), examples/structures/README.md.
+
+### 2026-12-21 — [progress] R12, offline Triton compilation
+- What: add GCC and libc headers to the structures target, exercise Triton's compiler during the build and in offline CI. Reproduced the failure on the old image. The new image passed the probe and real inference with the local alignment and network disabled.
+- Why: Boltz CLI import succeeded without a compiler, but Triton builds its driver extension on first GPU use.
+- Refs: FM-D19, Dockerfile, docker/check_boltz.py, PR #6.
+
+### 2026-12-21 — [progress] R12, short examples and CPU preparation of OPM 5MZJ
+- What: add trypsin and A2A examples and a structure-first quick start. On CPU, removed TEP A:2401 from 5MZJ, retained sodium and built a POPC bilayer with 10 pocket residues.
+- Why: provide short checks without changing the production defaults. Only preparation was exercised on the experimental structure.
+- Refs: FM-D19, examples/structures, README.md, PR #6.
+
 ### 2026-12-21 — [progress] R12, validate Boltz inputs and membrane placement
 - What: require a local alignment beyond the query, verify SMILES stereochemistry on predicted coordinates and use in-process feature loading. The rotated fixed prediction and ligand recovered their OPM coordinates after a real POPC build on CPU.
 - Why: avoid silent single-sequence runs, mirrored poses and Docker shared-memory exhaustion.
