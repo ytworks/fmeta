@@ -6,6 +6,8 @@ These runs use the [directional workflows](README.md) at commit
 `9e1e31f`. The [previous production results](production.md) used an earlier
 single-system protocol. The change affects the entire simulation and
 selection procedure. This comparison cannot isolate the effect of ranking.
+The [selection comparison on these same trajectories](ensemble-selection.md)
+holds sampling fixed and examines the choice of five frames.
 
 We used the input files and ligand selections of the three short examples.
 To reproduce the production settings, replace the examples' entire
