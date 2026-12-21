@@ -12,6 +12,10 @@ See the [new 5 × 100 ns results](ensemble-production.md) for all three systems,
 the two trypsin comparisons on the same 13-residue pocket and the limitations
 of the selected ensembles.
 
+The [bidirectional benchmark](bidirectional.md) compares two methods for
+selecting five structures on RbsB, human GMPK and LAO. The primary references
+are the original experimental coordinates in each direction.
+
 The [earlier production runs](production.md) and [selection comparison](selection.md)
 used a single prepared system and a different selection protocol. They do not
 by themselves establish the accuracy of the new defaults.
