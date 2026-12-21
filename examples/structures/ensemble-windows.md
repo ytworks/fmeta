@@ -7,7 +7,59 @@ at the matched equilibrated starts. This is a retrospective sensitivity
 analysis of the [same production runs](ensemble-production.md) at
 `9e1e31f`. The default and the published predictions are unchanged.
 
-## Paired window comparison
+## Comparison after the stability checks
+
+We completed the missing checks on the original solvated frames, keeping
+the two ten-candidate lists per window fixed. One reverse candidate
+(trajectory 3, frame 911) already had two matching records. The other
+19 full-window candidates each received two new independent 100 ps
+unbiased NPT checks with cuPotential. We removed the sampling bias and
+funnel force for these checks. The exports retain the original frame
+coordinates aligned to the input protein.
+
+Both repeats had to keep mean pocket Cα drift within 2.5 Å of the
+candidate. For Holo, at least 14 of 20 observations in **each** repeat
+also had to retain at least 30% of the predicted pairs and keep the BEN
+pose within 3 Å of its candidate pose. These checks use the production
+site and candidate pose. Target accuracy uses the common 13-residue site
+and crystal pose described below.
+
+Recomputing all decisions from the 78 distinct raw traces reproduced the
+production decisions for the late window and the new decisions for the
+full window. Both full-window lists passed in their entirety. The largest
+repeat-mean site drift was 0.641 Å forward and 0.646 Å in reverse. All
+400 forward observations in the full window met both ligand conditions.
+The four failed late Holo candidates missed the ligand retention threshold.
+
+We reselected five frames from each list with the same stability rules.
+The WT sets in the full window were unchanged. All five-member subsets
+of passing candidates were also enumerated. The ordinary WT optima matched
+the production selector for both directions and windows. Means are in Å.
+
+| Target | Window (ns) | Passed | Crystal global Cα | Crystal site Cα | MD global Cα | MD site Cα | MD site side chains | BEN to crystal |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Holo, 3PTB | 50–100 | 6/10 | 0.835 | 0.766 | 0.987 | 0.753 | 1.339 | 3.911 |
+| Holo, 3PTB | 0–100 | 10/10 | 0.730 | 0.601 | 0.814 | 0.617 | 1.204 | 0.736 |
+| Apo, 2PTN | 50–100 | 10/10 | 0.959 | 1.322 | 1.014 | 1.287 | 2.173 | — |
+| Apo, 2PTN | 0–100 | 10/10 | 0.882 | 1.149 | 0.957 | 1.102 | 2.051 | — |
+
+Relative to the validated late sets, mean site Cα RMSD to the target MD
+endpoints fell 18.0% forward and 14.3% in reverse. It fell for every
+individual reference endpoint in each direction. Neither mean beat the
+equilibrated start. Short-term stability is compatible with memory of
+the initial structure and with a pose that differs from the crystal.
+
+Full-window WT trajectory/frame IDs in rank order (zero-based trajectory,
+one-based frame) are 3/14, 1/102, 4/25, 2/19 and 3/21 for Holo and
+1/86, 2/83, 2/19, 4/78 and 3/911 for Apo.
+
+Using the [other-trajectory coverage rule](ensemble-selection.md) on
+the passing lists gave late → full MD site RMSDs of 0.753 → 0.614 Å
+for Holo and 0.998 → 0.922 Å for Apo. The full-window Holo set included
+two frames at 0.3 and 0.5 ns. All five Apo frames were at or before
+8.6 ns. Generalisation to new targets remains untested.
+
+## Initial comparison without stability checks
 
 We applied the [same eligibility and WT correction](ensemble-selection.md)
 to every saved frame, changing the selection window from (50, 100] to
@@ -24,7 +76,7 @@ Values are arithmetic means over five frames in Å. Fit all 223 Cα atoms
 once and apply that fit to the common 13-residue site. The target MD
 columns use the four existing 1.5 ns endpoints from the opposite crystal
 with its ligand state preserved. BEN uses nine heavy atoms with symmetry
-correction and no separate ligand fit. No new dynamics were run.
+correction and no separate ligand fit. The initial comparison used CPU replay.
 
 | Target | Window (ns) | Eligible | Crystal global Cα | Crystal site Cα | MD site Cα | MD site side chains | BEN to crystal |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -36,9 +88,8 @@ correction and no separate ligand fit. No new dynamics were run.
 In the late forward selection, two of the five had failed the original
 stability tests. Applying the tests gives the published forward values of
 0.766 Å to the crystal site, 0.753 Å to the MD site and 3.911 Å for BEN.
-All ten late reverse candidates passed. Across both full-window shortlists,
-only one of twenty frames had been tested, the reverse frame at 91.1 ns.
-The other 19 have unknown stability. The full-window sets are provisional.
+All ten late reverse candidates passed. The subsequent full-window checks
+are reported above.
 
 ### What changed relative to the actual starting structures?
 
@@ -79,7 +130,7 @@ The data cannot separate memory of the starting structures from a
 well-sampled bound state. Choosing a discard time by these target RMSDs
 would use the answers to tune the method.
 
-## Other selection objectives
+## Other selection objectives before the stability checks
 
 Keeping the ten WT candidates of each window fixed, we enumerated all
 252 subsets of five. The ordinary WT optimum reproduced both five-frame
@@ -95,5 +146,4 @@ for both training windows. Mean nearest WT-weighted descriptor distance
 went from 0.793 to 0.836 Å forward (four test trajectories) and from
 0.898 to 0.837 Å in reverse (five). This measures coverage of unseen late
 frames. Its direction differs from the crystal comparison in forward
-trypsin. The present evidence supports testing the early candidates for
-stability before deciding on a default.
+trypsin. No stability results were reused across these held-out folds.
