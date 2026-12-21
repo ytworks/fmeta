@@ -101,3 +101,30 @@ global and pocket RMSD were +0.017 and +0.013 for Apo to Holo, −0.034 and
 −0.037 for Holo to Apo. Lower potential was a poor predictor of agreement
 with these crystals. This comparison does not establish equilibrium populations
 or accuracy on proteins with large conformational changes.
+
+## A2A receptor in a POPC membrane
+
+For Holo to Apo we used the OPM orientation of
+[5MZJ](https://www.rcsb.org/structure/5MZJ). We removed theophylline (TEP
+A:2401), kept Na A:2400 and added 484 POPC molecules. The system contained
+196,721 atoms. All five replicas reached 100 ns. All 50,000 frames were
+eligible. We verified the pooled energy ranking and the aligned protein
+coordinates against the trajectories.
+
+| Rank | Replica / frame | Time in ns | Cα RMSD to input in nm |
+|---|---|---:|---:|
+| 1 | 4 / 3354 | 33.54 | 0.2190 |
+| 2 | 4 / 8566 | 85.66 | 0.2125 |
+| 3 | 0 / 4029 | 40.29 | 0.2050 |
+| 4 | 2 / 2376 | 23.76 | 0.1961 |
+| 5 | 1 / 9449 | 94.49 | 0.2187 |
+
+Mean Cα RMSD over the five exports was 0.2103 nm using 296 pairs.
+The reference is the input Holo receptor. No independent Apo accuracy
+measurement is available for this example.
+
+## Separate analysis
+
+We also tested [five representative structures with metadynamics
+reweighting](selection.md) on the same trajectories. The original rankings
+and the default export rule are unchanged.

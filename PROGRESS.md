@@ -31,10 +31,11 @@ R12 implemented in draft PR #6 (2026-12-21). FM-D19 accepted. CPU tests in the
 official image covered both structure pipelines, membrane placement and legacy
 binding and walker behaviour. GPU checks began after the previous task stopped
 with owner approval. Offline Boltz-2 produced five 2PTN complexes. The two
-trypsin runs resumed from binary checkpoints on copies. Both trypsin tasks
-completed 5 × 100 ns with cuPotential. The exports were farther from the
-experimental target than the starting model in both directions. The pocket
-opened substantially after BEN removal. The OPM 5MZJ production run is in progress.
+trypsin runs resumed from binary checkpoints on copies. Both trypsin tasks and
+OPM 5MZJ with 484 POPC completed 5 × 100 ns with cuPotential. All 15 exports
+passed independent checks. The trypsin exports were farther from the target
+than the starting models. After BEN removal the pocket opened substantially.
+Reweighted representatives were sensitive to the replica and the time window.
 Decisions: `docs/design/engine.md` (FM-D1..D18 Accepted; FM-D2, D4,
 D5, D6, D7 and D9 to D18 amended since, see the Change Log). Merged: PR #1 (d4041f9; plan
 `docs/plans/2026-11-15-gpu-validation-modes-benchmarks.md`) and PR #3 (c163eb2, `src/` as
@@ -104,6 +105,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   for CUDA 13.4 (FM-D13, fifth amendment).
 
 ## Change Log
+
+### 2026-12-21 — [progress] R12, OPM production and ensemble selection trial
+- What: checked the 50,000 membrane frames and five exports (0.2103 nm mean Cα RMSD to input). Tested reweighted medoids, time windows and held-out replicas in all three cases. The product still ranks by full-system potential.
+- Why: test whether the five frames cover reproducible conformations. The trypsin replicas favored different groups in both directions. Equilibrium populations remain unverified.
+- Refs: FM-D19, PR #6, examples/structures/production.md, examples/structures/selection.md.
 
 ### 2026-12-21 — [progress] R12, trypsin at 5 × 100 ns
 - What: evaluated 50,000 frames in each direction against the opposite crystal. The five selected PDBs averaged 0.0964 nm global and 0.1051 nm pocket Cα RMSD to 3PTB, 0.2775 and 0.6231 nm to 2PTN. The two crystals differ by just 0.0096 nm globally.
