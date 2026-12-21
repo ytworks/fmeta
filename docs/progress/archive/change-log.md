@@ -5,6 +5,25 @@ Older `PROGRESS.md` Change Log entries, newest first. Frozen: insert only at the
 
 <!-- ARCHIVE-INSERT-POINT -->
 
+### 2026-12-21 — [progress] R12 M1, Docker build and offline model preparation
+- What: optional structures target with a hash-pinned Boltz environment, separate cache setup and network isolation. MD image built locally. Boltz image check added to CI. GPU and inference not run.
+- Why: Boltz needs NumPy 1 and GPU PyTorch. Keep the verified OpenMM interpreter independent.
+- Refs: FM-D19, Dockerfile, docker/boltz.lock, scripts/in_docker.sh, PR #6.
+
+### 2026-12-21 — [design] FM-D19, generate aligned Apo and Holo candidates
+- What: plan offline prediction, ligand-free sampling and whole-system energy ranking. No GPU work before permission.
+- Why: the owner wants five protein conformations in the input frame with existing MD assets retained.
+- Refs: R12, `docs/design/structures.md`, `docs/plans/2026-12-21-apo-holo.md`.
+
+### 2026-11-26 — [progress] TYK2 and A2A at 100 ns with the default back end; GPU gates of b3a4a26 with both back ends
+- What: on the 8-GPU machine, on clean b3a4a26 in image d8b9c513… (rebuilt for the new entry): the GPU gates passed with both back ends (f52d66e); both examples by their READMEs with the defaults, 5 × 100 ns, every replica cuPotential without a fallback reason, 100 000 hills, return code 0, containers exit 0, `fmeta analyze` exit 0 at 100 ns and on copies cut at 40, 60 and 80 ns. TYK2: dG0 −25.63 kJ/mol, 95% −47.12 to −4.13 (experiment −47.3, 0.2 below the interval). A2A: −17.99, −38.91 to 2.92 (measurements −33.0 to −27.0, inside). At 40 ns of the same runs −28.52 and −9.72, against −14.85 and −18.64 of the OpenMM runs of 40 ns (differences −13.67 ± 7.04 and +8.92 ± 5.91; image, build and random numbers differ too). Interval width 40 → 100 ns: 31.3 → 43.0 and 14.7 → 41.8. Speeds of the plugin are in `bench/private/` only. Owner 2026-11-26: section C done in this session; all 8 GPUs, each example started as soon as it was built, A2A one replica per GPU on five, TYK2 on three with MPS 2/2/1; the WSL2 host is not pursued.
+- Refs: plan `docs/plans/2026-11-25-cupotential-100ns-examples.md` (complete); FM-D18 (`docs/design/engine.md`); `examples/tyk2_ejm46/README.md`, `examples/a2a_theophylline/README.md`, `README.md`, `docs/roadmap.md` (R11); `bench/results/2026-11-25-b3a4a26d1-*gpu-gates.json`; PR #5.
+
+### 2026-11-25 — [amendment] FM-D13, fifth: under WSL2 the image loads the driver library of Windows
+- What: owner request to run on the Windows machine with an RTX 5090 as well, in Docker. There (WSL2, NVIDIA Container Toolkit 1.17.8, `cuda-compat-mode = "ldconfig"`, Windows driver 610.88 = CUDA 13.3) the toolkit put the image's compatibility `libcuda` 615.71.10 first, and CUDA found no device. `docker/entrypoint.sh` now puts the driver library of Windows first when `/dev/dxg` exists (alone in a directory of its own; no MPS under WSL2); other hosts are unchanged. Verified on that host: the image rebuilt; CUDA now reaches the driver and stops at the next condition, OpenMM's PTX of NVRTC 13.4 on a CUDA 13.3 driver (`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`). So the host needs a Windows driver of the R615 branch (owner action). `fmeta doctor` there selects CPU without saying why (unchanged). Not run on this code: the GPU gates (the 8-GPU session, on the head of PR #5).
+- Why: the compatibility libraries are a Linux mechanism; under WSL2 the only driver is that of Windows, and a container that loads another library fails with an error that names no cause.
+- Refs: FM-D13, fifth amendment (`docs/design/engine.md`); `docker/entrypoint.sh`, `.claude/rules/docker-execution.md`, `docs/gpu-runbook.md`; PR #5.
+
 ### 2026-11-25 — [design] FM-D16, fourth amendment: no limit of 40 ns; `run.length_ns` is 100 by default
 - What: owner request of 2026-11-25. The rule that nothing runs longer than 40 ns (owner 2026-11-16; "Nothing runs longer" of the scan) is removed, and `run.length_ns` is 100.0 in `src/fmeta/config.py`, both presets and `docs/configuration.md`. The bias `sig2` from the scan stays; the scan and its tables stay as the record. Values measured at 40 ns stay as measured; a benchmark work directory keeps the length its ligands were prepared with, a new one gets 100 ns, `--length-ns 40` repeats the reported plan. Texts that stated the limit or the old default follow (example READMEs and `fmeta.yaml` comments, set READMEs, `README.md`, `docs/gpu-runbook.md`). The plan of 2026-11-25 holds the runbook of the 100 ns runs of both examples with cuPotential for the 8-GPU session. Verified: `tests/test_config.py` failed with the code default alone (presets and reference) and passes with the three; `ruff`, `check_progress_size.py`, `verify_bench_results.py`, `pytest` in the image (no GPU here). Not run: the GPU gates on this code (the 8-GPU session).
 - Why: the owner's decision; a replica of 40 ns does not converge on its own and the five gave 95% intervals 23.5 and 29.3 kJ/mol wide on the two examples. A run with the defaults takes 2.5 times the GPU time.
