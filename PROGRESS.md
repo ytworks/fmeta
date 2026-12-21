@@ -30,7 +30,7 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 
 ## Current Status
 
-R12 in progress (2026-12-21). FM-D19 accepted. No GPU verification yet for R12.
+R12 in progress (2026-12-21, PR #6). FM-D19 accepted. GPU verification awaits permission.
 Decisions: `docs/design/engine.md` (FM-D1..D18 Accepted; FM-D2, D4,
 D5, D6, D7 and D9 to D18 amended since, see the Change Log). Merged: PR #1 (d4041f9; plan
 `docs/plans/2026-11-15-gpu-validation-modes-benchmarks.md`) and PR #3 (c163eb2, `src/` as
@@ -115,6 +115,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   (protocol 3; FM-D13, amendments of 2026-11-17); its driver is not raised (owner).
 
 ## Change Log
+
+### 2026-12-21 — [progress] R12 M1, Docker build and offline model preparation
+- What: optional structures target with a hash-pinned Boltz environment, separate cache setup and network isolation. MD image built locally. Boltz image check added to CI. GPU and inference not run.
+- Why: Boltz needs NumPy 1 and GPU PyTorch. Keep the verified OpenMM interpreter independent.
+- Refs: FM-D19, Dockerfile, docker/boltz.lock, scripts/in_docker.sh, PR #6.
 
 ### 2026-12-21 — [design] FM-D19, generate aligned Apo and Holo candidates
 - What: plan offline prediction, ligand-free sampling and whole-system energy ranking. No GPU work before permission.

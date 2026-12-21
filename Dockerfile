@@ -12,7 +12,29 @@
 # The image holds software of NVIDIA under NVIDIA's licences (the cuPotential plugin, the CUDA
 # compatibility libraries and the MPS programs of their driver): the texts are in
 # /opt/fmeta/licenses.
-FROM mambaorg/micromamba:2.10.0-ubuntu24.04@sha256:c3897a06f87c1c13f038188b3665a8c4162da62eac5109ae6a939d1e290dcefa
+# The optional structure image has its own PyTorch and NumPy environment.
+# Resolve its lock separately, without installing CUDA wheels or loading a model.
+FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254 AS boltz-tools
+RUN pip install --no-cache-dir uv==0.8.22
+
+FROM boltz-tools AS boltz-resolve
+COPY docker/boltz.in /tmp/boltz.in
+RUN uv pip compile --python-platform x86_64-unknown-linux-gnu --generate-hashes \
+    --output-file /tmp/boltz.lock /tmp/boltz.in
+
+FROM scratch AS boltz-lock
+COPY --from=boltz-resolve /tmp/boltz.lock /boltz.lock
+
+# This target is independent of the large MD environment. The interpreter lives
+# with its packages, so neither NumPy 1.x nor CUDA PyTorch enters OpenMM's PATH.
+FROM boltz-tools AS boltz-runtime
+COPY docker/boltz.lock /tmp/boltz.lock
+ENV UV_PYTHON_INSTALL_DIR=/opt/boltz-python
+RUN uv python install 3.11.13 && uv venv --managed-python --python 3.11.13 /opt/boltz \
+    && uv pip install --no-cache --python /opt/boltz/bin/python --require-hashes -r /tmp/boltz.lock \
+    && /opt/boltz/bin/boltz --help
+
+FROM mambaorg/micromamba:2.10.0-ubuntu24.04@sha256:c3897a06f87c1c13f038188b3665a8c4162da62eac5109ae6a939d1e290dcefa AS md
 
 LABEL org.opencontainers.image.source="https://github.com/ytworks/fmeta" \
       org.opencontainers.image.description="fmeta: funnel metadynamics on OpenMM (GPU)"
@@ -51,3 +73,15 @@ WORKDIR /work
 # tini is the init process: it forwards the signals of `docker stop` and reaps children.
 ENTRYPOINT ["/opt/conda/bin/tini", "--", "/usr/local/bin/fmeta-entry", "fmeta"]
 CMD ["--help"]
+
+FROM md AS structures
+COPY --from=boltz-runtime /opt/boltz-python /opt/boltz-python
+COPY --from=boltz-runtime /opt/boltz /opt/boltz
+COPY docker/boltz.lock /opt/fmeta/boltz.lock
+ARG BOLTZ_SHA256
+LABEL fmeta.boltz.sha256="$BOLTZ_SHA256"
+ENV BOLTZ_CACHE=/opt/boltz-cache
+RUN /opt/boltz/bin/boltz --help
+
+# Keep ordinary MD builds small, including the legacy CI and publish workflows.
+FROM md AS default

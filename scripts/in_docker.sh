@@ -18,6 +18,9 @@
 #   --mps           make the processes clients of the NVIDIA MPS daemon that `scripts/mps.sh start`
 #                    runs: for replicas that share a GPU (run.per_gpu above 1)
 #   --image IMAGE    image to run (default: $FMETA_IMAGE, else fmeta:dev)
+#   --boltz DIR      add offline Boltz-2 and mount the model cache read-only
+#   --prepare-boltz DIR   download and verify models, without mounting the work directory
+#   --offline        disable container networking (implied by --boltz)
 #   --build          build the image from the Dockerfile first
 #
 # The mounted source is the one that runs (PYTHONPATH=/work/src), as the calling user, so
@@ -26,6 +29,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${FMETA_IMAGE:-fmeta:dev}"
+export DOCKER_DEFAULT_PLATFORM=linux/amd64
+OFFLINE=0
+BOLTZ_DIR=""
+FETCH_DIR=""
 GPUS=""
 DETACH=0
 BUILD=0
@@ -43,6 +50,9 @@ while [[ $# -gt 0 ]]; do
         --mount) MOUNTS+=(-v "$2"); shift 2 ;;
         --mps) MPS=1; shift ;;
         --image) IMAGE="$2"; shift 2 ;;
+        --boltz) BOLTZ_DIR="$2"; OFFLINE=1; shift 2 ;;
+        --prepare-boltz) FETCH_DIR="$2"; shift 2 ;;
+        --offline) OFFLINE=1; shift ;;
         --build) BUILD=1; shift ;;
         --) shift; break ;;
         -*) echo "in_docker.sh: unknown option $1" >&2; exit 2 ;;
@@ -51,14 +61,37 @@ while [[ $# -gt 0 ]]; do
 done
 
 LOCK_SHA256="$(sha256sum "$ROOT/conda-linux-64.lock" | cut -d' ' -f1)"
+TARGET=md
+BOLTZ_SHA256=""
+if [[ -n "$BOLTZ_DIR" ]]; then
+    TARGET=structures
+    if [[ "$IMAGE" == fmeta:dev ]]; then IMAGE=fmeta:structures; fi
+    BOLTZ_SHA256="$(sha256sum "$ROOT/docker/boltz.lock" | cut -d' ' -f1)"
+    BOLTZ_DIR="$(cd "$BOLTZ_DIR" && pwd)"
+fi
 if [[ $BUILD -eq 1 ]] || ! docker image inspect "$IMAGE" > /dev/null 2>&1; then
-    docker build -t "$IMAGE" --build-arg LOCK_SHA256="$LOCK_SHA256" "$ROOT" >&2
+    docker build --target "$TARGET" -t "$IMAGE" --build-arg LOCK_SHA256="$LOCK_SHA256" \
+        --build-arg BOLTZ_SHA256="$BOLTZ_SHA256" "$ROOT" >&2
 fi
 BUILT_FROM="$(docker image inspect --format '{{index .Config.Labels "fmeta.lock.sha256"}}' "$IMAGE")"
 if [[ "$BUILT_FROM" != "$LOCK_SHA256" ]]; then
     echo "in_docker.sh: image $IMAGE was not built from the current conda-linux-64.lock;" \
          "rerun with --build" >&2
     exit 2
+fi
+if [[ -n "$BOLTZ_DIR" && "$(docker image inspect --format '{{index .Config.Labels "fmeta.boltz.sha256"}}' "$IMAGE")" != "$BOLTZ_SHA256" ]]; then
+    echo "in_docker.sh: Boltz-2 lock mismatch, rebuild with --boltz DIR --build" >&2
+    exit 2
+fi
+if [[ -n "$FETCH_DIR" ]]; then
+    if [[ $# -gt 0 || "$OFFLINE" -eq 1 || -n "$GPUS" ]]; then
+        echo "use --prepare-boltz DIR by itself" >&2
+        exit 2
+    fi
+    mkdir -p "$FETCH_DIR"
+    exec docker run --rm --user "$(id -u):$(id -g)" -v "$(cd "$FETCH_DIR" && pwd)":/cache \
+        -v "$ROOT/docker/prepare_boltz.py":/prepare_boltz.py:ro --entrypoint /opt/conda/bin/python \
+        "$IMAGE" /prepare_boltz.py /cache
 fi
 if [[ $# -eq 0 ]]; then
     echo "in_docker.sh: no command given" >&2
@@ -74,6 +107,8 @@ esac
 ARGS=(--user "$(id -u):$(id -g)" -v "$ROOT":/work -w "$WORKDIR"
       -e PYTHONPATH=/work/src
       -e FMETA_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE")")
+if [[ "$OFFLINE" -eq 1 ]]; then ARGS+=(--network none); fi
+if [[ -n "$BOLTZ_DIR" ]]; then ARGS+=(-v "$BOLTZ_DIR":/opt/boltz-cache:ro); fi
 # The commit of this checkout and whether anything in it differs from that commit. Read here
 # because git cannot answer inside the container when the checkout is a git worktree: its
 # .git points to a directory that is not mounted. `fmeta benchmark` records both.
