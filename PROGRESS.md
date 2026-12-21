@@ -27,8 +27,9 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 
 ## Current Status
 
-R12 in progress (2026-12-21, PR #6). FM-D19 accepted. CPU tests in the MD image
-cover fixed Boltz outputs, water, POPC, restart, physical energies and aligned export.
+R12 in progress (2026-12-21, PR #6). FM-D19 accepted. MD image on CPU, 245 default
+tests passed plus both structure pipelines, membrane placement, the binding pipelines
+and the long walker tests. OPM 5MZJ prepared after TEP removal with Na and POPC.
 Real inference and validation with both GPU back ends await permission.
 Decisions: `docs/design/engine.md` (FM-D1..D18 Accepted; FM-D2, D4,
 D5, D6, D7 and D9 to D18 amended since, see the Change Log). Merged: PR #1 (d4041f9; plan
@@ -114,6 +115,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   (protocol 3; FM-D13, amendments of 2026-11-17); its driver is not raised (owner).
 
 ## Change Log
+
+### 2026-12-21 — [progress] R12, short examples and CPU preparation of OPM 5MZJ
+- What: add trypsin and A2A examples and a structure-first quick start. On CPU, removed TEP A:2401 from 5MZJ, retained sodium and built a POPC bilayer with 10 pocket residues.
+- Why: provide short checks without changing the production defaults. Only preparation was exercised on the experimental structure.
+- Refs: FM-D19, examples/structures, README.md, PR #6.
 
 ### 2026-12-21 — [progress] R12, validate Boltz inputs and membrane placement
 - What: require a local alignment beyond the query, verify SMILES stereochemistry on predicted coordinates and use in-process feature loading. The rotated fixed prediction and ligand recovered their OPM coordinates after a real POPC build on CPU.

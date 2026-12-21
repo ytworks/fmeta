@@ -24,7 +24,38 @@ Keep the original reference for the final Cα fit.
   eligible samples without clustering. Solvent fluctuations can dominate this ranking.
   The output is a set of candidates and carries no equilibrium population estimate.
 
-The site partition is inspired by [EDES](https://doi.org/10.1021/acs.jcim.8b00730).
-The [adenylate kinase comparison](https://doi.org/10.3390/molecules31203686)
-motivates testing for excess opening as well as coverage. The automatic distance
-construction is a hypothesis to test against held-out structures.
+### Choosing ligand-free coordinates
+
+[EDES](https://doi.org/10.1021/acs.jcim.8b00730) partitions a pocket with inertia
+planes and biases its shape through contacts and size. Its original application
+starts from Apo. We borrow the partition idea for sampling after ligand removal.
+For this use case, a contact sum across two halves would evaluate many atom
+pairs. Each of our two distances needs two equal-weight centroid sums and one
+distance. Group assignment happens once. Unlike a fit to a target Apo structure,
+this construction needs only the starting complex. The lower operation count
+is a design rationale. GPU performance and coverage remain to be measured.
+
+An automatically selected width can miss a side-chain rearrangement or movement
+of an entire domain. The [adenylate kinase comparison](https://pmc.ncbi.nlm.nih.gov/articles/PMC13707528/)
+also found excessive opening with some distance coordinates. Compare with
+held-out structures and unbiased trajectories at matched lengths. Assess pocket
+and global Cα RMSD after fitting, and check the distributions of both widths for
+excess opening. Record results separately for all frames and the five exports.
+An energy rank alone does not establish that a sampled conformation is native.
+
+### Reproducibility
+
+The [Boltz-2 input contract](https://github.com/jwohlwend/boltz/blob/v2.2.1/docs/prediction.md)
+uses an explicit local alignment for every chain. The optional Docker target
+isolates its interpreter from MD. Regenerate the inference dependency lock after
+changing `docker/boltz.in` with
+`docker build --target boltz-lock --output type=local,dest=docker .`.
+The model downloader checks the weights and molecule archive before extraction.
+The prediction manifest covers the sequence, alignment and model hashes, SMILES,
+seed and output files. Changing these inputs invalidates cached predictions.
+
+The prepared identity covers the input hashes, reference coordinates,
+site definition, force field, atom order, bias settings and trajectory layout.
+The per-frame energy, CVs and DCD are checkpointed together. Export checks
+the replica and walker set, frame counts, step times and measured CVs against
+the coordinates before replacing any prior results.

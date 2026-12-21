@@ -1,4 +1,4 @@
-"""fmeta: funnel metadynamics on top of OpenMM.
+"""Generate Apo and Holo structures or estimate binding free energies with OpenMM.
 
 Units are OpenMM's native ones throughout: nm, ps, kJ/mol, K, amu.
 """

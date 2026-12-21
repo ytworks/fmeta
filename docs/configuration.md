@@ -18,6 +18,8 @@ by OPM, with the midplane at z = 0. Its orientation is always taken from the inp
   use the reference chain IDs as FASTA headers and map each chain to a paired
   CSV with columns `sequence,key` in `input.msa`. Use the same alignment for
   identical sequences. Each first row must match the corresponding sequence.
+  Include at least one additional aligned sequence with a non-gap position.
+  No MSA server or single-sequence fallback is used.
 - For `holo-to-apo`, supply `input.complex` and `input.ligand_resname`. Specify
   `ligand_chain`, `ligand_resid` and `ligand_icode` under `input` as needed.
   This task needs no SMILES. Optional `input.pocket_groups` holds four lists of
@@ -25,6 +27,19 @@ by OPM, with the midplane at z = 0. Its orientation is always taken from the inp
   The defaults for the two distances are 0.05 nm widths (`sigma_s` and
   `sigma_rho`, respectively), height 1 kJ/mol, bias factor 12, `reflect: false`
   and `run.pace_ps: 2`. Both tasks use 5 replicas of 100 ns with a frame every 100 ps.
+
+For either task, the configuration may use `system.keep_hetero` for components
+with force-field support. In the forward direction these are added from the
+reference after the rigid fit. In the reverse direction the chosen ligand is
+removed before cleaning the remaining complex. Covalently bound ligands and
+ambiguous selections are refused. Other heterogens are removed by default.
+
+The [short examples](../examples/structures/README.md) show the offline Docker
+invocations. `fmeta export WORKDIR` pools all replicas and walkers and writes the
+five lowest eligible full-system potential energies and corresponding protein
+coordinates in `WORKDIR/structures/`. An interrupted write or a changed input
+must be resolved before results can be combined. `fmeta run WORKDIR --length-ns N`
+sets a new total production length without rebuilding or re-predicting.
 
 ## Binding presets
 

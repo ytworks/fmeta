@@ -1,6 +1,55 @@
 # fmeta
 
-OpenMM をエンジンとする funnel metadynamics（fun-metaD）フレームワークです。**タンパク質の PDB と、結合ポーズに置かれたリガンドの SDF の 2 つ**を渡すと、ファネルの定義・系の構築（水溶液または脂質二重膜）・平衡化・本計算・絶対結合自由エネルギーの算出までを既定設定で実行します。系の構築も計算も OpenMM だけで行い、バイアスと拘束は OpenMM の Custom Force なので GPU プラットフォーム（CUDA / OpenCL）上でそのまま動きます。
+**Apo から Holo、または Holo から Apo のタンパク質構造を5件生成します。** 入力構造の座標系に重ねた PDB と、選定根拠を記録した CSV を出力します。候補の生成には OpenMM の well-tempered metadynamics を使い、対応する CUDA 環境では既定で cuPotential を使います。
+
+| 方向 | 用意するもの | 処理 |
+|---|---|---|
+| Apo → Holo | Apo 構造、FASTA、ローカル MSA、リガンドの SMILES | Boltz-2 で5つの複合体を予測し、信頼度が最も高い複合体全体を Apo に重ね、Funnel MetaD を実行 |
+| Holo → Apo | Holo 複合体と取り除くリガンドの指定 | リガンドの接触残基を特定し、リガンドを除いてポケットの2方向の幅を使った MetaD を実行 |
+
+膜系では **OPM 配向済みの構造**（膜中心が z = 0、法線が z 軸）と `--preset membrane` を使います。Apo → Holo では予測時のテンプレートに Apo を使いません。重ね合わせを完了してから OpenMM の `Modeller.addMembrane` で脂質二重層を構築します。
+
+## 構造生成を始める
+
+リポジトリ直下で実行します。Docker と GPU 環境については[インストール](#インストール)を参照してください。両方向とも既定は **5 レプリカ × 100 ns** です。[短い動作確認の設定例](examples/structures/README.md)もあります。
+
+```bash
+mkdir -p runs/forward runs/reverse
+scripts/in_docker.sh fmeta init --task apo-to-holo --preset soluble runs/forward/task.yaml
+scripts/in_docker.sh fmeta init --task holo-to-apo --preset membrane runs/reverse/task.yaml
+```
+
+使う方向の YAML を編集します。入力パスは YAML からの相対パスです。Apo → Holo 用の MSA は手元で用意し、先頭の配列を FASTA に一致させます。複数鎖の指定方法とリガンドの選択方法は[設定リファレンス](docs/configuration.md#structure-generation)にあります。
+
+```bash
+# Apo → Holo 用のモデルを初回のみ取得。入力ファイルはこのコンテナに渡さない
+cache="$HOME/.cache/fmeta/boltz2"
+scripts/in_docker.sh --prepare-boltz "$cache"
+
+# 使う方向を実行する。--boltz はモデルを読み取り専用でマウントし、通信を無効化する
+scripts/in_docker.sh --boltz "$cache" --gpus 0 fmeta auto runs/forward/task.yaml -o runs/forward/work
+scripts/in_docker.sh --offline --gpus 0 fmeta auto runs/reverse/task.yaml -o runs/reverse/work
+```
+
+### 出力の読み方
+
+- `work/structures/rank_01.pdb` から `rank_05.pdb` に、基準構造の対応する Cα に重ねたタンパク質のみを保存します。Holo 候補の PDB にもリガンドは入りません。
+- `ranking.csv` と `summary.json` に、元のレプリカ、ステップ、時刻、全系ポテンシャル、重ね合わせの RMSD を記録します。全レプリカ・ウォーカーの保存フレームをまとめ、水、イオン、膜、存在するリガンドを含むポテンシャルが低い順に選びます。運動エネルギー、MetaD バイアス、人工的な壁の寄与は除きます。
+- Holo 候補はファネルのポケット領域内で、予測時の接触残基とリガンドの重原子間距離が 0.45 nm 未満のフレームに限ります。候補が5件未満の場合はエラーで終了します。
+- 溶媒の揺らぎも順位に影響し、近い時刻の似た構造が選ばれることがあります。順位から結合自由エネルギーや平衡での存在比は推定できません。サンプリングの妥当性は実験構造との比較が必要です。
+
+中断時は同じコマンドで再開できます。延長する場合は `fmeta run` にレプリカごとの**合計**の長さを渡してから、再度エクスポートします。準備済みの系の延長や出力に Boltz-2 は不要です。
+
+```bash
+scripts/in_docker.sh --offline --gpus 0 fmeta run runs/forward/work --length-ns 150
+scripts/in_docker.sh --offline fmeta export runs/forward/work
+```
+
+## 既存の結合自由エネルギー計算
+
+`task` のない既存設定と従来の CLI は引き続き結合自由エネルギー計算として動作します。
+
+**タンパク質の PDB と、結合ポーズに置かれたリガンドの SDF** を渡すと、ファネルの定義、系の構築（水溶液または脂質二重膜）、平衡化、本計算、絶対結合自由エネルギーの算出までを実行します。バイアスと拘束には OpenMM の Custom Force を使います。
 
 ```bash
 # 可溶性タンパク質
