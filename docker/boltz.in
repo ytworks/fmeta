@@ -1,0 +1,9 @@
+# The CUDA 12.8 wheel works independently of the OpenMM CUDA 13 runtime.
+boltz[cuda]==2.2.1
+torch==2.8.0
+cuequivariance==0.7.0
+cuequivariance-ops-cu12==0.7.0
+cuequivariance-ops-torch-cu12==0.7.0
+cuequivariance-torch==0.7.0
+pandas<3
+setuptools<81

@@ -1,4 +1,4 @@
-"""The metadynamics bias as a 2D grid over (s, rho). Pure numpy.
+"""The metadynamics bias as a 2D grid over (s, rho), or (d1, d2) for a pocket.
 
 ``values[j, i]`` is the bias at ``(s[i], rho[j])`` so that ``values.ravel()``
 is in the order OpenMM's 2D tabulated functions expect (first variable
@@ -81,6 +81,10 @@ class BiasGrid:
         s_max = settings.s_max if settings.s_max is not None else funnel.upper + settings.grid_margin
         rho_max = (settings.rho_max if settings.rho_max is not None
                    else funnel.max_radius + settings.grid_margin)
+        return cls.from_bounds(s_min, s_max, rho_max, settings)
+
+    @classmethod
+    def from_bounds(cls, s_min: float, s_max: float, rho_max: float, settings: BiasSettings) -> "BiasGrid":
         n_s = math.ceil((s_max - s_min) * settings.points_per_sigma / settings.sigma_s) + 1
         n_rho = math.ceil(rho_max * settings.points_per_sigma / settings.sigma_rho) + 1
         return cls(s_min, s_max, n_s, rho_max, n_rho, settings.sigma_s, settings.sigma_rho,

@@ -1,0 +1,20 @@
+# Short check. Omit both ensemble and run blocks for the full 5 × 100 ns defaults.
+task: holo-to-apo
+preset: soluble
+input:
+  complex: 3ptb.pdb
+  ligand_resname: BEN
+  ligand_chain: A
+  ligand_resid: "1"
+ensemble:
+  pocket_cv: contacts-water
+  pilot_ps: 10
+  candidates: 6
+  validation_ps: 10
+  validation_repeats: 2
+run:
+  replicas: 1
+  length_ns: 1
+  trajectory_ps: 10
+  seed: 65237
+  backend: auto

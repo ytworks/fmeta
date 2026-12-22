@@ -1,6 +1,6 @@
 """The metadynamics bias force.
 
-The bias is a cubic spline of the grid, evaluated at the funnel CVs on the run platform and
+The bias is a cubic spline of the grid, evaluated at two CVs on the run platform and
 refreshed after every hill. It is the same function as the ``Continuous2DFunction`` table of
 ``openmm.app.Metadynamics`` (the natural bicubic spline through the grid values), reached in
 a cheaper way:
@@ -17,25 +17,28 @@ The expression and the table are the same on every platform. The force that carr
 not, because the platforms differ in what is expensive (measurements: FM-D4 in
 ``docs/design/engine.md``):
 
-* GPU platforms: one ``CustomCentroidBondForce``, so that no ``CustomCVForce`` is part of a
+* GPU platforms, for funnels and pocket widths: one ``CustomCentroidBondForce``, so that no
+  ``CustomCVForce`` is part of a
   step (it costs about a fifth of the speed there). The CV values are read through a second
   force, a ``CustomCVForce`` with zero energy, whose force group a run leaves out of the
   forces the integrator uses (``exclude_probe``). The readout is not an energy parameter
   derivative of the bias force because the GPU platforms return zero energy and zero forces
   for a ``CustomCentroidBondForce`` that has both a tabulated function and a parameter
   derivative (OpenMM 8.6.1).
-* Reference and CPU: one ``CustomCVForce`` over the two CVs, which is the readout as well.
+* Reference and CPU, and CV pairs requiring distinct forces on any platform: one
+  ``CustomCVForce`` over the two CVs, which is the readout as well.
   There a ``CustomCentroidBondForce`` builds its whole expression again at every table
   update (about 0.8 s per hill, whatever the size of the table), while a ``CustomCVForce``
   replaces the table in place.
 
-``FunnelBias`` is told the platform when it is built and refuses a context of the other
+``GridBias`` is told the platform when it is built and refuses a context of the other
 kind: the wrong form gives the same energies and forces, only far more slowly.
 """
 
 from __future__ import annotations
 
 import math
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Optional
 
@@ -100,34 +103,43 @@ def _lookup(grid: BiasGrid) -> str:
             f" y = min(rho/{drho!r}, {grid.n_rho - 1})")
 
 
-class FunnelBias:
-    """The bias of one run, added to ``system``.
+class GridBias(ABC):
+    """A shared two-dimensional bias. Internally, s and rho denote the first and second CV.
 
-    ``platform`` is the name of the OpenMM platform the system will run on; it selects the
-    form of the force (see the module text).
+    Each implementation supplies the OpenMM expression for its two CVs, their log field
+    names and the frozen geometry for restart. The force layout and spline are common.
     """
 
-    def __init__(self, system: mm.System, funnel: Funnel, settings: BiasSettings,
-                 grid: Optional[BiasGrid] = None, platform: str = "Reference"):
-        self.funnel = funnel
+    fields: tuple[str, str]
+
+    @abstractmethod
+    def _cv_force(self, energy: str) -> mm.Force:
+        """Construct a force for s, rho, or (when supported) the joint lookup."""
+
+    @abstractmethod
+    def cv_metadata(self) -> dict:
+        """The entries in run.yaml that identify the collective variables."""
+
+    def __init__(self, system: mm.System, settings: BiasSettings, grid: BiasGrid, platform: str,
+                 *, joint_gpu_force: bool = True):
         self.settings = settings
-        self.grid = grid if grid is not None else BiasGrid.from_funnel(funnel, settings)
+        self.grid = grid
         self._on_gpu = platform in GPU_PLATFORMS
 
         g = self.grid
         self._table = mm.Discrete2DFunction(g.n_s + 3, g.n_rho + 3,
                                             spline_coefficients(g.values).ravel())
-        if self._on_gpu:
-            self.force = forces.cv_force(_lookup(g), funnel)
+        if self._on_gpu and joint_gpu_force:
+            self.force = self._cv_force(_lookup(g))
             self._probe = mm.CustomCVForce("0")
-            self._probe.setName("FunnelCVs")
+            self._probe.setName(type(self).__name__.removesuffix("Bias") + "CVs")
         else:
             self.force = self._probe = mm.CustomCVForce(_lookup(g))
-        self._probe.addCollectiveVariable("s", forces.projection_force(funnel))
-        self._probe.addCollectiveVariable("rho", forces.extent_force(funnel))
+        self._probe.addCollectiveVariable("s", self._cv_force("s"))
+        self._probe.addCollectiveVariable("rho", self._cv_force("rho"))
         self.force.addTabulatedFunction("table", self._table)
-        self.force.setName("FunnelBias")
-        for force in [self.force] + [self._probe] * self._on_gpu:
+        self.force.setName(type(self).__name__)
+        for force in ([self.force] if self._probe is self.force else [self.force, self._probe]):
             force.setForceGroup(forces.free_force_group(system))
             system.addForce(force)
 
@@ -135,12 +147,17 @@ class FunnelBias:
     def force_group(self) -> int:
         return self.force.getForceGroup()
 
+    @property
+    def force_groups(self) -> set[int]:
+        """Groups excluded from physical potential energies, including the GPU readout."""
+        return {self.force_group, self._probe.getForceGroup()}
+
     def check_platform(self, context: mm.Context) -> None:
         """Refuse a context that runs on the other kind of platform than this bias was built for."""
         name = context.getPlatform().getName()
         if (name in GPU_PLATFORMS) != self._on_gpu:
             raise ValueError(f"the bias was built for a {'GPU' if self._on_gpu else 'CPU'} platform "
-                             f"but the context runs on {name}: pass platform={name!r} to FunnelBias")
+                             f"but the context runs on {name}: pass platform={name!r} to {type(self).__name__}")
 
     def exclude_probe(self, integrator: mm.Integrator) -> None:
         """Keep the CV readout out of the forces ``integrator`` evaluates at every step."""
@@ -190,3 +207,21 @@ class FunnelBias:
             raise ValueError(f"bias grid shape {values.shape} != {self.grid.values.shape}")
         self.grid.values[...] = values
         self.push(context)
+
+
+class FunnelBias(GridBias):
+    """WT-MetaD on the projection and radial extent of a bound ligand."""
+
+    fields = ("proj", "ext")
+
+    def __init__(self, system: mm.System, funnel: Funnel, settings: BiasSettings,
+                 grid: Optional[BiasGrid] = None, platform: str = "Reference"):
+        self.funnel = funnel
+        super().__init__(system, settings, grid if grid is not None else BiasGrid.from_funnel(funnel, settings),
+                         platform)
+
+    def _cv_force(self, energy: str) -> mm.CustomCentroidBondForce:
+        return forces.cv_force(energy, self.funnel)
+
+    def cv_metadata(self) -> dict:
+        return {"funnel": self.funnel.to_dict()}

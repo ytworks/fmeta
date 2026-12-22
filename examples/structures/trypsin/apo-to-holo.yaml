@@ -1,0 +1,20 @@
+# Supply the Apo structure, its mature sequence and a local sequence alignment.
+# Short check. Omit both ensemble and run blocks for the full 5 × 100 ns defaults.
+task: apo-to-holo
+preset: soluble
+input:
+  protein: 2ptn.pdb
+  sequence: trypsin.fasta
+  msa: trypsin.a3m
+  ligand_smiles: "NC(=[NH2+])c1ccccc1"
+ensemble:
+  models: 1
+  pilot_ps: 10
+  candidates: 6
+  validation_ps: 10
+  validation_repeats: 2
+run:
+  replicas: 1
+  length_ns: 1
+  trajectory_ps: 10
+  backend: auto

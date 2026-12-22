@@ -1,9 +1,11 @@
 # fmeta
 
-fmeta is a funnel-metadynamics framework on top of OpenMM. From a protein PDB and a ligand SDF
-in its bound pose it places the funnel, builds the system (water, or a lipid bilayer with
-`Modeller.addMembrane`), equilibrates, runs well-tempered metadynamics on the GPU and reports the
-standard binding free energy. Package: `src/fmeta/`.
+fmeta generates aligned Apo and Holo protein structures with OpenMM metadynamics. The
+forward task uses offline Boltz-2 and a funnel. The reverse task samples the pocket
+after ligand removal. Both support an OPM-oriented membrane and export five protein
+PDBs using reweighted representatives and unbiased stability checks by default.
+Full-system potential ranking remains available. The legacy funnel binding free energy
+workflow remains available. See FM-D19 in `docs/design/structures.md`. Package: `src/fmeta/`.
 
 ## Session start
 

@@ -9,6 +9,7 @@ reasons for the values are in ``docs/configuration.md`` (FM-D16).
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -24,12 +25,18 @@ from .system.builder import MembraneSettings, SystemSettings
 from .system.ligand import DEFAULT_FORCEFIELD
 
 PRESETS = ("soluble", "membrane")
+TASKS = ("apo-to-holo", "holo-to-apo", "binding")
 
 
-def preset_text(name) -> str:
+def preset_text(name, task="binding") -> str:
     """The preset ``name`` as it is packaged: a full configuration with units and explanations."""
     if name not in PRESETS:
         raise ValueError(f"unknown preset {name!r}; choose from: {', '.join(PRESETS)}")
+    if task not in TASKS:
+        raise ValueError(f"unknown task {task!r}")
+    if task != "binding":
+        template = (Path(__file__).parent / "presets" / f"{task}.yaml").read_text()
+        return template.replace("preset: soluble", f"preset: {name}")
     return (Path(__file__).parent / "presets" / f"{name}.yaml").read_text()
 
 
@@ -64,6 +71,10 @@ class InputConfig:
     ligand_smiles: Optional[str] = None      # its SMILES (protonation state to simulate): required
     ligand_chain: Optional[str] = None       # to pick one of several copies
     ligand_resid: Optional[str] = None
+    ligand_icode: Optional[str] = None
+    sequence: Optional[str] = None         # FASTA file, one record per protein chain
+    msa: Optional[str | dict[str, str]] = None  # local A3M or mapping of chain IDs to paired CSVs
+    pocket_groups: Optional[list[list[str]]] = None  # four groups of chain:residue selectors
 
 
 @dataclass
@@ -88,6 +99,46 @@ class RunConfig:
 
 
 @dataclass
+class EnsembleSettings:
+    """Options shared by pilot dynamics, sampling and independent stability checks."""
+
+    models: int = 5
+    model_index: int = 0                   # assigned inside a multi-start job
+    keep_metals: bool = True
+    contact_k: float = 250.0
+    contact_tolerance_nm: float = 0.05
+    pocket_cv: str = "contacts-water"
+    pilot_ps: float = 100.0
+    adapt_bias: bool = True
+    candidates: int = 10
+    validation_ps: float = 100.0
+    validation_repeats: int = 2
+    min_contact_fraction: float = 0.3
+    min_retention: float = 0.7
+    max_pocket_drift_nm: float = 0.25
+    max_pose_drift_nm: float = 0.3
+
+    def __post_init__(self):
+        for key, lo, hi in [("models", 1, 5), ("model_index", 0, 4), ("candidates", 5, 100),
+                            ("validation_repeats", 1, 100)]:
+            value = getattr(self, key)
+            if type(value) is not int or not lo <= value <= hi:
+                raise ValueError(f"ensemble.{key} must be an integer in [{lo}, {hi}]")
+        for key in ("keep_metals", "adapt_bias"):
+            if type(getattr(self, key)) is not bool:
+                raise ValueError(f"ensemble.{key} must be true or false")
+        for key in ("contact_k", "contact_tolerance_nm", "pilot_ps", "validation_ps",
+                    "min_contact_fraction", "min_retention", "max_pocket_drift_nm", "max_pose_drift_nm"):
+            value = getattr(self, key)
+            if (type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                    or (value == 0 and key not in ("contact_k", "contact_tolerance_nm"))
+                    or (key in ("min_retention", "min_contact_fraction") and value > 1)):
+                raise ValueError(f"invalid ensemble.{key}")
+        if self.pocket_cv not in ("widths", "contacts-water", "torsion-rg"):
+            raise ValueError("ensemble.pocket_cv must be widths, contacts-water or torsion-rg")
+
+
+@dataclass
 class Config:
     input: InputConfig = field(default_factory=InputConfig)
     system: SystemSettings = field(default_factory=SystemSettings)
@@ -97,8 +148,22 @@ class Config:
     metad: BiasSettings = field(default_factory=BiasSettings)
     equilibration: EquilibrationSettings = field(default_factory=EquilibrationSettings)
     run: RunConfig = field(default_factory=RunConfig)
+    task: str = "binding"
+    ensemble: Optional[EnsembleSettings] = None
+    evaluation: Optional[str] = None       # held-out structure, opened only after selection
 
     def __post_init__(self):
+        if self.task not in TASKS:
+            raise ValueError(f"task must be one of {TASKS}")
+        if self.ensemble is not None:
+            if self.task == "binding" or self.run.walkers != 1 or self.metad.bias_factor is None:
+                raise ValueError("ensemble requires a structure task and independent WT replicas (walkers: 1)")
+            if self.input.pocket_groups and self.ensemble.pocket_cv != "widths":
+                raise ValueError("manual pocket_groups require ensemble.pocket_cv: widths")
+            if self.run.trajectory_solute_only:
+                raise ValueError("unbiased validation requires full trajectories (trajectory_solute_only: false)")
+        if self.evaluation is not None and (not self.ensemble or not isinstance(self.evaluation, str)):
+            raise ValueError("evaluation requires an ensemble task and a target structure path")
         self.metad.temperature = self.system.temperature     # one temperature for everything
         dt = self.run.timestep_fs / 1000.0
         self.metad.pace = max(1, round(self.run.pace_ps / dt))
@@ -110,10 +175,42 @@ class Config:
         # the ligand force field is named, so that a saved configuration says which one was used
         if self.system.ligand_forcefield is None:
             self.system.ligand_forcefield = DEFAULT_FORCEFIELD.get(self.system.ligand_method)
+        if self.task != "binding":
+            if self.membrane:
+                if self.membrane.orient == "auto":
+                    raise ValueError("structure generation requires an OPM-oriented input, remove orient: auto")
+                self.membrane.orient = "input"
+            if self.run.pace_ps <= 0 or self.run.trajectory_ps < self.metad.pace * dt:
+                raise ValueError("structure export requires a positive trajectory interval of at least one hill")
+            if self.run.replicas < 1 or self.run.walkers < 1:
+                raise ValueError("structure generation needs at least one replica and walker")
+            if self.task == "holo-to-apo":
+                if self.metad.reflect or self.funnel_overrides or self.metad.bias_factor is None:
+                    raise ValueError("holo-to-apo needs well-tempered hills without reflection or a funnel")
 
     @classmethod
     def from_dict(cls, data: dict, base_dir=None) -> "Config":
         data = dict(data or {})
+        options = data.get("ensemble")
+        if options is not None and options is not False:
+            if options is True:
+                options = {}
+            if not isinstance(options, dict):
+                raise ValueError("ensemble must be true, false or a mapping")
+            options = dict(options)
+            data["run"] = {"trajectory_solute_only": False, **(data.get("run") or {})}
+            if data.get("task") == "holo-to-apo":
+                if (data.get("input") or {}).get("pocket_groups"):
+                    options.setdefault("pocket_cv", "widths")
+                kind = options.get("pocket_cv", "contacts-water")
+                if kind != "widths":
+                    data["metad"] = {"sigma_s": 0.03, "sigma_rho": 0.2 if kind == "contacts-water" else 0.03,
+                                     **(data.get("metad") or {})}
+        if data.get("task") == "holo-to-apo":
+            # Override the funnel defaults before applying a preset. Explicit settings still win.
+            data["metad"] = dict({"reflect": False, "bias_factor": 12.0, "height": 1.0,
+                                  "sigma_s": 0.05, "sigma_rho": 0.05}, **(data.get("metad") or {}))
+            data["run"] = {"pace_ps": 2.0, **(data.get("run") or {})}
         if "preset" in data:
             data = on_preset(data.pop("preset"), data)
         sections = {f.name: f for f in dataclasses.fields(cls)}
@@ -135,6 +232,9 @@ class Config:
         metad = dict(data.get("metad") or {})
         metad.pop("pace", None)              # derived from run.pace_ps
         config = cls(
+            task=data.get("task", "binding"),
+            ensemble=build(EnsembleSettings, options) if isinstance(options, dict) else None,
+            evaluation=data.get("evaluation"),
             input=build(InputConfig, data.get("input")),
             system=build(SystemSettings, data.get("system")),
             membrane=None if membrane in (None, False) else build(MembraneSettings, membrane),
@@ -153,8 +253,14 @@ class Config:
         def absolute(value):
             return None if value is None else str((base / value).resolve())
         self.input.protein = absolute(self.input.protein)
+        self.evaluation = absolute(self.evaluation)
         self.input.ligand = absolute(self.input.ligand)
         self.input.complex = absolute(self.input.complex)
+        self.input.sequence = absolute(self.input.sequence)
+        if isinstance(self.input.msa, dict):
+            self.input.msa = {str(k): absolute(v) for k, v in self.input.msa.items()}
+        elif self.input.msa:
+            self.input.msa = absolute(self.input.msa)
         self.system.ligand_xml = [absolute(p) for p in self.system.ligand_xml]
         if self.membrane is not None and self.membrane.patch:
             self.membrane.patch = absolute(self.membrane.patch)
@@ -167,6 +273,15 @@ class Config:
 
     def to_dict(self) -> dict:
         data = dataclasses.asdict(self)
+        for key in ("ensemble", "evaluation"):
+            if data[key] is None:
+                del data[key]
+        if self.task == "binding":
+            # Keep old saved presets and benchmark configurations stable.
+            del data["task"]
+            for key in ("ligand_icode", "sequence", "msa", "pocket_groups"):
+                if data["input"][key] is None:
+                    del data["input"][key]
         if self.system.ligand_method not in DEFAULT_FORCEFIELD:     # xml: no generator ran
             data["system"]["ligand_forcefield"] = None
         data["system"]["forcefields"] = list(data["system"]["forcefields"])

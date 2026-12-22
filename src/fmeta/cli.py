@@ -9,7 +9,9 @@ import sys
 import time
 from pathlib import Path
 
-from .config import PRESETS, Config, preset_text
+import yaml
+
+from .config import PRESETS, TASKS, Config, preset_text
 from .engine.backend import BACKENDS
 from .engine.platform import MODES, check_devices, resolve_devices
 
@@ -32,8 +34,37 @@ def _first_device(config: Config, device=None):
 
 
 def _config_from_args(args) -> Config:
-    if args.config:
+    if args.command in ("apo-to-holo", "holo-to-apo"):
+        path = Path(args.config) if args.config else None
+        data = (yaml.safe_load(path.read_text()) or {}) if path else {}
+        if not isinstance(data, dict) or data.get("task", args.command) != args.command:
+            raise ValueError(f"expected a {args.command} configuration")
+        data["task"] = args.command
+        # Existing single-system work directories retain their original restart contract.
+        if "ensemble" not in data and not (Path(args.out) / "prepared/meta.json").is_file():
+            data["ensemble"] = True
+        if args.evaluate:
+            data["evaluation"] = str(Path(args.evaluate).resolve())
+        source = dict(data.get("input") or {})
+        for name in ("protein", "sequence", "msa", "ligand_smiles", "complex",
+                     "ligand_resname", "ligand_chain", "ligand_resid", "ligand_icode"):
+            value = getattr(args, name, None)
+            if value is not None:
+                is_path = name in ("protein", "sequence", "msa", "complex")
+                source[name] = str(Path(value).resolve()) if is_path else value
+        data["input"] = source
+        required = (("protein", "sequence", "msa", "ligand_smiles") if args.command == "apo-to-holo"
+                    else ("complex", "ligand_resname"))
+        missing = [name for name in required if not source.get(name)]
+        if missing:
+            raise ValueError(f"{args.command} requires input fields: {', '.join(missing)}")
+        config = Config.from_dict(data, path.parent if path else Path.cwd())
+        if args.controls and not config.ensemble:
+            raise ValueError("--controls requires ensemble sampling")
+    elif args.config:
         config = Config.load(args.config)
+        if args.command == "binding" and config.task != "binding":
+            raise ValueError(f"run this file with fmeta {config.task}")
     else:
         if args.complex and args.ligand_resname:
             data = {"input": {"complex": args.complex, "ligand_resname": args.ligand_resname,
@@ -46,7 +77,7 @@ def _config_from_args(args) -> Config:
         config = Config.from_dict(data, base_dir=Path.cwd())
     if args.membrane:
         from .system.builder import MembraneSettings
-        config.membrane = config.membrane or MembraneSettings()
+        config.membrane = config.membrane or MembraneSettings(orient="check" if config.task == "binding" else "input")
         config.membrane.lipid = args.membrane
     if args.ligand_xml:
         config.system.ligand_method = "xml"
@@ -67,18 +98,28 @@ def _config_from_args(args) -> Config:
     return config
 
 
-def _add_setup_options(parser) -> None:
+def _add_setup_options(parser, direction=None) -> None:
     parser.add_argument("config", nargs="?", help="YAML configuration (see 'fmeta init')")
-    parser.add_argument("--protein", help="protein structure (PDB or mmCIF)")
-    parser.add_argument("--ligand", help="posed ligand with hydrogens (SDF, MOL, MOL2)")
-    parser.add_argument("--complex", help="structure holding protein and ligand (PDB or mmCIF)")
-    parser.add_argument("--ligand-resname", help="residue name of the ligand in --complex")
-    parser.add_argument("--ligand-smiles", help="with --complex: the ligand SMILES in the protonation state "
-                                                "to simulate (required; needs RDKit)")
+    if direction != "holo-to-apo":
+        parser.add_argument("--protein", help="protein structure (PDB or mmCIF)")
+        if direction:
+            parser.add_argument("--sequence", help="protein FASTA")
+            parser.add_argument("--msa", help="local alignment (use YAML for multiple chains)")
+        else:
+            parser.add_argument("--ligand", help="posed ligand SDF or MOL with hydrogens")
+        parser.add_argument("--ligand-smiles", help="SMILES in the protonation state to simulate")
+    if direction != "apo-to-holo":
+        parser.add_argument("--complex", help="complex PDB or mmCIF")
+        parser.add_argument("--ligand-resname", help="the ligand in --complex")
+        if direction:
+            parser.add_argument("--ligand-chain")
+            parser.add_argument("--ligand-resid")
+            parser.add_argument("--ligand-icode")
     parser.add_argument("--membrane", nargs="?", const="POPC", metavar="LIPID",
                         help="embed in a lipid bilayer (default POPC); the protein must be "
                              "oriented with the membrane normal along z")
-    parser.add_argument("--ligand-xml", nargs="+", help="OpenMM ffxml file(s) with the ligand template")
+    if direction != "holo-to-apo":
+        parser.add_argument("--ligand-xml", nargs="+", help="OpenMM ffxml file(s) with the ligand template")
     parser.add_argument("-o", "--out", default="fmeta_run", help="work directory")
     parser.add_argument("--length-ns", type=float, help="production length per replica")
     parser.add_argument("--replicas", type=int)
@@ -96,7 +137,7 @@ def cmd_init(args) -> None:
     path = Path(args.path)
     if path.exists():
         sys.exit(f"{path} already exists")
-    path.write_text(preset_text(args.preset))
+    path.write_text(preset_text(args.preset, args.task))
     print(f"wrote {path} (preset {args.preset})")
 
 
@@ -119,6 +160,8 @@ def cmd_prepare(args) -> None:
 
 
 def cmd_funnel(args) -> None:
+    if not (Path(args.workdir) / "prepared" / "funnel.yaml").is_file():
+        raise ValueError("no funnel was prepared for this system")
     report = json.loads((Path(args.workdir) / "prepared" / "report.json").read_text())
     for check in report["checks"]:
         print(f"[{check['status']:7s}] {check['name']}: {check['message']}")
@@ -130,6 +173,13 @@ def cmd_equilibrate(args) -> None:
     from .workflow import equilibrate_stage
     config = Config.load(Path(args.workdir) / "config.yaml")
     summary = equilibrate_stage(config, args.workdir, _first_device(config, args.device))
+    if "pocket_distances_nm" in summary:
+        d1, d2 = summary["pocket_distances_nm"]
+        print(f"equilibrated pocket widths: {d1:.4f} and {d2:.4f} nm")
+        return
+    if "pocket_cvs" in summary:
+        print("equilibrated pocket CVs:", summary["pocket_cvs"])
+        return
     print(f"funnel wall energy during the free stage: mean {summary['wall_energy_mean']:.3f} kJ/mol"
           f" ({'ok' if summary['wall_ok'] else 'TOO HIGH: widen the funnel'})")
 
@@ -147,6 +197,12 @@ def cmd_run(args) -> None:
 
 def cmd_status(args) -> None:
     from .workflow import format_status, status_table
+    starts = sorted(Path(args.workdir).glob("starts/model_*/config.yaml"))
+    if starts:
+        for config in starts:
+            print(config.parent.name)
+            print(format_status(status_table(config.parent)))
+        return
     print(format_status(status_table(args.workdir)))
 
 
@@ -157,9 +213,38 @@ def cmd_analyze(args) -> None:
         print(f"figures: {Path(args.workdir) / 'summary.png'} and rep*/analysis.png")
 
 
-def cmd_auto(args) -> None:
+def _show_structures(result, workdir):
+    print(f"{result['task']}: {result['n_eligible']} eligible frames of {result['n_frames']}")
+    if "reliability" in result:
+        print(f"Selection: {result['selection']} ({result['reliability']})")
+        for warning in result["warnings"]:
+            print(f"Warning: {warning}")
+    for row in result["structures"]:
+        path = Path(workdir) / "structures" / row["pdb"]
+        if "mass" in row:
+            print(f"{path}   estimated mass {row['mass']:.3f}   stable {row['stability_passed']}")
+        else:
+            print(f"{path}   {row['potential_kj_mol']:.3f} kJ/mol")
+
+
+def cmd_export(args) -> None:
+    from .generation import replay
+    from .structures import export_structures
+    export = replay if (Path(args.workdir) / "starts").is_dir() else export_structures
+    _show_structures(export(args.workdir), args.workdir)
+
+
+def cmd_pipeline(args) -> None:
     from .workflow import format_summary, run_all
-    print(format_summary(run_all(_config_from_args(args), args.out)))
+    config = _config_from_args(args)
+    if getattr(args, "controls", None):
+        result = run_all(config, args.out, controls=args.controls)
+    else:
+        result = run_all(config, args.out)
+    if config.task == "binding":
+        print(format_summary(result))
+    else:
+        _show_structures(result, args.out)
 
 
 def cmd_check(args) -> None:
@@ -315,12 +400,14 @@ def _add_benchmark_commands(commands) -> None:
 
 
 def main(argv=None) -> None:
-    parser = argparse.ArgumentParser(prog="fmeta", description="Funnel metadynamics with OpenMM")
+    parser = argparse.ArgumentParser(prog="fmeta", description="Apo and Holo structure generation with OpenMM")
     parser.add_argument("-v", "--verbose", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    sub = commands.add_parser("init", help="write a configuration with every key and its official default")
+    sub = commands.add_parser("init", help="write an example configuration for a task")
     sub.add_argument("path", nargs="?", default="fmeta.yaml")
+    sub.add_argument("--task", choices=TASKS, default="binding",
+                     help="generate protein structures or calculate binding free energy (legacy default)")
     sub.add_argument("--preset", choices=PRESETS, default="soluble",
                      help="soluble (default): a complex in water; membrane: in a lipid bilayer")
     sub.set_defaults(func=cmd_init)
@@ -339,7 +426,7 @@ def main(argv=None) -> None:
     sub.add_argument("-o", "--out", default="inputs")
     sub.set_defaults(func=cmd_split)
 
-    sub = commands.add_parser("prepare", help="build the system and place the funnel")
+    sub = commands.add_parser("prepare", help="build the system and define the funnel or pocket")
     _add_setup_options(sub)
     sub.set_defaults(func=cmd_prepare)
 
@@ -383,9 +470,21 @@ def main(argv=None) -> None:
                           "replica (default 2)")
     sub.set_defaults(func=cmd_analyze)
 
-    sub = commands.add_parser("auto", help="prepare, equilibrate, run and analyse")
+    sub = commands.add_parser("export", help="export five selected protein structures aligned to the input")
+    sub.add_argument("workdir")
+    sub.set_defaults(func=cmd_export)
+
+    for task, description in (("apo-to-holo", "predict a complex with offline Boltz-2 and sample bound structures"),
+                              ("holo-to-apo", "remove the selected ligand and sample the pocket")):
+        sub = commands.add_parser(task, help=description)
+        _add_setup_options(sub, task)
+        sub.add_argument("--evaluate", metavar="PDB", help="compare against a held-out target after selection")
+        sub.add_argument("--controls", choices=("md", "metals"), help="add matched ordinary MD or a metal comparison")
+        sub.set_defaults(func=cmd_pipeline, ligand_xml=None)
+
+    sub = commands.add_parser("binding", help="prepare, equilibrate, run and analyse binding free energy")
     _add_setup_options(sub)
-    sub.set_defaults(func=cmd_auto)
+    sub.set_defaults(func=cmd_pipeline)
 
     sub = commands.add_parser(
         "check", help="acceptance test on this machine: forces, toy free energy, full pipeline, "

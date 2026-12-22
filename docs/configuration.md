@@ -1,12 +1,151 @@
 # Configuration reference
 
-One YAML file configures a calculation. Its sections map onto the settings dataclasses of
-`src/fmeta/`, and the defaults of those dataclasses are the official defaults (FM-D16,
-`docs/design/engine.md`). This file lists every key with its unit, its default, what it does
-and where the value comes from. A test (`tests/test_config.py`) keeps the tables equal to the
-code: a key that is added, removed or given another default fails it until this file follows.
+One YAML file configures a calculation. The [structure options](#structure-generation)
+below describe how the directional commands configure the shared settings.
+The four-column tables give the binding defaults of the settings dataclasses
+(FM-D16 in [the engine design](design/engine.md)). `tests/test_config.py` checks those
+tables against the code.
 
-## Presets
+## Structure generation
+
+Start from the repository root. Generate a template for the desired direction,
+edit its inputs, then run the corresponding command. Each direction has its own
+output directory. Use `--preset membrane` with either template for a bilayer.
+
+```bash
+scripts/in_docker.sh fmeta init --task apo-to-holo forward.yaml
+scripts/in_docker.sh fmeta init --task holo-to-apo reverse.yaml
+
+scripts/in_docker.sh --gpus 0 fmeta apo-to-holo forward.yaml -o runs/forward
+scripts/in_docker.sh --gpus 0 fmeta holo-to-apo reverse.yaml -o runs/reverse
+```
+
+The command sets `task`. If the file specifies a task it must agree. Paths in
+YAML are relative to the file. Command-line paths are relative to the working
+directory. To supply the inputs directly, omit the configuration path.
+
+```bash
+scripts/in_docker.sh --gpus 0 fmeta apo-to-holo --protein apo.pdb \
+  --sequence protein.fasta --msa protein.a3m --ligand-smiles 'NC(=[NH2+])c1ccccc1' -o runs/forward
+scripts/in_docker.sh --gpus 0 fmeta holo-to-apo --complex holo.pdb \
+  --ligand-resname BEN --ligand-chain A --ligand-resid 1 -o runs/reverse
+```
+
+The wrapper can fetch pinned Boltz-2 assets for the forward command in a
+separate container. Inference uses a GPU and a read-only cache with networking
+disabled. Pass `--offline` to the wrapper to require an existing cache. The
+reverse command runs offline without Boltz-2. See the [worked input examples](../examples/structures/README.md).
+
+### Directional inputs
+
+- For `apo-to-holo`, supply `input.protein`, `input.sequence` (FASTA path),
+  `input.msa` (local A3M or CSV) and `input.ligand_smiles`. For multiple chains,
+  use the reference chain IDs as FASTA headers and map each chain to a paired
+  CSV with columns `sequence,key` in `input.msa`. Use the same alignment for
+  identical sequences. Each first row must match the corresponding sequence.
+  Include at least one additional aligned sequence with a non-gap position.
+  No MSA server or single-sequence fallback is used.
+- For `holo-to-apo`, supply `input.complex` and `input.ligand_resname`. Specify
+  `ligand_chain`, `ligand_resid` and `ligand_icode` under `input` as needed.
+  The selected residue must be unique and noncovalent. Its initial contacts
+  define the pocket before ligand removal. This task needs no SMILES, sequence
+  or MSA. Optional `input.pocket_groups` holds four lists of
+  Cα selectors like `A:101` or `B:47A` (insertion code A), paired in order.
+  With manual groups select `ensemble.pocket_cv: widths` in the template.
+
+For a membrane use an OPM-oriented reference with the membrane normal along z
+and midplane at z = 0. Set `membrane: true`, use the membrane preset or add
+`--membrane POPC`. The forward workflow fits each complex to the Apo reference
+before OpenMM builds its bilayer. Reverse preparation keeps the input orientation.
+Use `system.keep_hetero` for additional components with force-field support,
+including a structural sodium ion when needed. Forward preparation copies kept
+groups from the original reference after alignment.
+
+### Ensemble settings
+
+New directional runs and both structure templates enable `ensemble`. Set
+`ensemble: true` for defaults or supply a mapping. Both directions default to
+**five independent 100 ns replicas in total**, one frame every 100 ps and
+`run.backend: auto` (cuPotential when available). Ensembles require
+well-tempered metadynamics, `run.walkers: 1` and `run.trajectory_solute_only: false`.
+The full trajectory is selected automatically when the latter key is omitted.
+Budget disk space for solvent and lipids as well as the solute. A periodic DCD
+uses about `12 × atom count + 80` bytes per frame.
+
+| Key within `ensemble` | Default | Effect |
+|---|---|---|
+| `models` | 5 | Use 1–5 Boltz-2 models in confidence order, capped by the number of replicas. Assign replicas round-robin. Reverse runs have one starting model. |
+| `model_index` | 0 | Leave this at zero in the root configuration. The workflow assigns the confidence rank to each child. |
+| `keep_metals` | true | Keep recognised monatomic Ca, Mg, Mn and Zn residues. Explicit `system.keep_hetero` entries still apply if disabled. |
+| `contact_k` | 250 | Forward contact restraint strength in kJ/mol/nm² during restrained equilibration. Zero disables this term. |
+| `contact_tolerance_nm` | 0.05 | Allow this much additional separation beyond each predicted contact before applying the restraint. |
+| `pocket_cv` | contacts-water | Reverse pair of collective variables. Alternatives are `torsion-rg` and `widths`. |
+| `pilot_ps` | 100 | Duration in ps of independent unbiased calibration per start. Adaptation needs at least two integration steps. |
+| `adapt_bias` | true | Use the pilot to adjust initial hill widths and height. False retains the configured bias and still records the pilot. |
+| `candidates` | 10 | Test 5–100 candidate medoids, capped by the number of positive-weight observations. |
+| `validation_ps` | 100 | Duration in ps of each unbiased stability check from the candidate's full saved frame. |
+| `validation_repeats` | 2 | Independent checks per candidate, from 1 to 100. Each repeat must pass. |
+| `max_pocket_drift_nm` | 0.25 | Maximum mean pocket Cα displacement RMSD per repeat after fitting the protein globally to the candidate. |
+| `min_contact_fraction` | 0.3 | Minimum fraction of initial closest ligand–residue atom pairs retained within 0.5 nm, used for forward eligibility and validation. |
+| `max_pose_drift_nm` | 0.3 | Maximum ligand heavy-atom RMSD after the global protein fit for a forward validation snapshot to count as retained. |
+| `min_retention` | 0.7 | Required fraction of snapshots meeting both pose and contact tests in each forward repeat. |
+
+The reverse defaults are bias factor 12, initial hill height 1 kJ/mol,
+`metad.reflect: false` and `run.pace_ps: 2`. The initial `metad.sigma_s` and
+`metad.sigma_rho` refer to the first and second variables in this table.
+
+| Reverse pair | Collective variables | Initial widths |
+|---|---|---|
+| `contacts-water` | Mean smooth contact between non-neighbour residues and smooth water coordination per pocket residue. Requires suitable residue pairs and explicit water oxygens. | 0.03 and 0.2, both dimensionless |
+| `torsion-rg` | Mean circular χ1 change from the initial pocket and pocket Cα radius of gyration. Requires at least one supported side-chain χ1. | 0.03 dimensionless and 0.03 nm |
+| `widths` | Two distances between opposing groups of Cα atoms. Use automatic groups or `input.pocket_groups`. | 0.05 nm each |
+
+### Selection, replay and optional comparisons
+
+Each start has its own `starts/model_XX/` directory, including `equil/pilot.json`
+and `repN/` trajectories. The [selection design](design/structures.md) describes
+the bias correction, contact conditions and stability checks. The workflow
+prefers second-half frames. It needs at least five eligible frames overall and
+five positive weights in the selection window. If fewer than five candidates
+pass the stability checks, the output includes flagged exploratory supplements.
+
+Inspect `structures/summary.json` for warnings, time-window and replica agreement,
+and validation repeats. `structures/ranking.csv` links `rank_01.pdb` through
+`rank_05.pdb` to the source start, replica and frame. Each PDB contains the
+protein alone, aligned to the input. Rank prioritises stability, then the
+estimated weight assigned to each representative. These weights depend on
+the sampled conformations and the eligibility rules.
+
+Repeat the original directional command to resume. `fmeta status WORKDIR`
+shows production progress per start. `fmeta export WORKDIR` replays selection
+from saved trajectories and completed validation records. A changed sampling
+plan, including length, requires a fresh ensemble directory. You may add
+`--evaluate target.pdb` or a top-level `evaluation` path without changing the
+sampling plan. The target is read after ranking and compared with the input,
+starting models, equilibrated structures and exports.
+
+- `--controls md` adds independent ordinary MD of the requested production
+  length from each replica's equilibrated system. `controls/summary.json`
+  compares unweighted frame averages for structural drift, forward contacts
+  and optional target RMSD. Completed control replicas are cached.
+- `--controls metals` includes the MD comparison and repeats the workflow with
+  the opposite treatment of recognised metals, including fresh preparation,
+  equilibration and controls. It requires a supported metal in the reference
+  and an original configuration retaining either all or none of these metals.
+  See `controls/metals.json` and the separate comparison directory it names.
+
+### Earlier single-system runs
+
+Use `ensemble: false` for the original structure workflow. A directional
+command with no `ensemble` key also preserves an existing single-system
+`prepared/meta.json`. These runs use one starting model, reverse pocket
+widths and global ranking by the five lowest eligible physical potentials.
+They allow shared walkers and solute-only trajectories. Use
+`fmeta run WORKDIR --length-ns N` to set a new total length for this layout,
+then `fmeta export WORKDIR` to refresh the five structures. The separate
+`fmeta binding` command keeps the binding free-energy workflow.
+
+## Binding presets
 
 ```bash
 fmeta init --preset soluble  fmeta.yaml     # a protein-ligand complex in water (the default)

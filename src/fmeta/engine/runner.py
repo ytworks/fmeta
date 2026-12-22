@@ -1,14 +1,15 @@
-"""Production loop for funnel metadynamics, with exact restart.
+"""Production loop for two-dimensional metadynamics, with exact restart.
 
 Files written to the work directory:
 
-    run.yaml         funnel, bias settings and grid (what the analysis needs)
+    run.yaml         CV geometry, bias settings and grid (what the analysis needs)
     HILLS, COLVAR    PLUMED-style text logs
     SYNC             with walkers: how much of each other walker's HILLS was on the grid, after
                      each read (what the analysis needs to rebuild the bias a sample felt)
     checkpoint.zip   binary checkpoint + portable State XML + bias grid + counters,
                      replaced atomically so a crash never leaves a mixed state
     traj.dcd         optional trajectory of a subset of atoms
+    energies.csv     whole-system physical potential at each saved structure frame
     run.log          progress and speed
 """
 
@@ -31,7 +32,7 @@ import openmm.app as app
 import openmm.unit as unit
 import yaml
 
-from .bias import FunnelBias
+from .bias import GridBias
 from .hills import (
     ColvarWriter,
     HillsFollower,
@@ -41,6 +42,7 @@ from .hills import (
     sum_hills,
     truncate_data_file,
 )
+from .samples import FrameRecorder
 from .trajectory import TrajectoryWriter
 
 log = logging.getLogger(__name__)
@@ -62,7 +64,7 @@ class RunSettings:
 class MetadynamicsRun:
     """Drives ``simulation`` with ``bias`` and keeps the on-disk record consistent."""
 
-    def __init__(self, simulation: app.Simulation, bias: FunnelBias, workdir,
+    def __init__(self, simulation: app.Simulation, bias: GridBias, workdir,
                  restraint_group: Optional[int] = None, settings: Optional[RunSettings] = None,
                  restart: bool = True, conditions: Optional[dict] = None):
         """``conditions`` holds entries of ``run.yaml`` that the caller states in place of what is
@@ -75,6 +77,14 @@ class MetadynamicsRun:
         self.restraint_group = restraint_group
         self.settings = settings or RunSettings()
         self.conditions = dict(conditions or {})
+        task = self.conditions.get("task", "binding")
+        structures = task in ("apo-to-holo", "holo-to-apo")
+        if structures and self.settings.trajectory_hills <= 0:
+            raise ValueError("structure generation needs a trajectory interval of at least one hill")
+        if task == "holo-to-apo" and self.settings.trajectory_atoms is not None:
+            # Fail before a restart can truncate anything. A hydration CV cannot
+            # be independently checked against a protein-only DCD.
+            bias.pocket.remap(np.sort(self.settings.trajectory_atoms))
         self.dt = simulation.integrator.getStepSize().value_in_unit(unit.picosecond)
         bias.check_platform(simulation.context)
         bias.exclude_probe(simulation.integrator)
@@ -87,26 +97,38 @@ class MetadynamicsRun:
         # or "state" (the State XML: positions and velocities, another random stream). None: new.
         self.restored: Optional[str] = None
         self._traj: Optional[TrajectoryWriter] = None
+        self._samples: Optional[FrameRecorder] = None
+        self._physical_groups = set(range(32)) - bias.force_groups - {restraint_group}
         self._others = [HillsFollower(Path(d) / "HILLS")
                         for d in (self.settings.walker_dirs or [])
                         if Path(d).resolve() != self.workdir.resolve()]
 
         resume = restart and (self.workdir / "checkpoint.zip").exists()
-        if resume:
-            check_same_run(self.workdir, yaml.safe_load(self._metadata()))
+        metadata = self._metadata()
+        if resume or (structures and (self.workdir / "run.yaml").exists()):
+            check_same_run(self.workdir, metadata)
+        if structures:
+            # Also cover a new walker launched directly, outside the replica scheduler.
+            for other in self._others:
+                if os.path.exists(other.path):
+                    check_same_run(Path(other.path).parent, metadata)
         n_frames = self._restore() if resume else None
+        if structures:
+            self._samples = FrameRecorder(self.workdir, resume_frames=n_frames, pocket=task == "holo-to-apo",
+                                          fields=bias.fields)
         if not resume:
             # A fresh run counts steps from zero, whatever equilibration came before.
             simulation.context.setStepCount(0)
             simulation.context.setTime(0.0)
-            self._write_metadata()
+            with open(self.workdir / "run.yaml", "w") as handle:
+                yaml.safe_dump(metadata, handle, sort_keys=False, default_flow_style=None)
         # With shared bias, start from everything the other walkers have deposited so far
         # (after a restart _restore() has put our own hills on the grid already).
         self._sync = SyncWriter(self.workdir / "SYNC", append=resume) if self._others else None
         if self._others and self.sync_walkers():
             self.bias.push(simulation.context)
-        self._hills =HillsWriter(self.workdir / "HILLS", bias.settings.bias_factor, append=resume)
-        self._colvar = ColvarWriter(self.workdir / "COLVAR", append=resume)
+        self._hills = HillsWriter(self.workdir / "HILLS", bias.settings.bias_factor, append=resume, fields=bias.fields)
+        self._colvar = ColvarWriter(self.workdir / "COLVAR", append=resume, fields=bias.fields)
         if self.settings.trajectory_hills > 0:
             self._traj = TrajectoryWriter(
                 self.workdir / "traj.dcd", simulation.topology, self.dt,
@@ -114,21 +136,17 @@ class MetadynamicsRun:
                 resume_frames=n_frames)
 
     # ---- bookkeeping ----------------------------------------------------
-    def _metadata(self) -> str:
+    def _metadata(self) -> dict:
         stated = dict(self.conditions)
         system = stated.pop("system", None) or system_conditions(self.simulation.system)
-        data = dict(funnel=self.bias.funnel.to_dict(), bias=self.bias.settings.to_dict(),
+        data = dict(stated, **self.bias.cv_metadata(), bias=self.bias.settings.to_dict(),
                     grid=self.bias.grid.spec(), timestep_ps=self.dt, system=system,
-                    settings=asdict(self.settings), **stated)
+                    settings=asdict(self.settings))
         if data["settings"]["walker_dirs"] is not None:
             data["settings"]["walker_dirs"] = [str(d) for d in data["settings"]["walker_dirs"]]
         if data["settings"]["trajectory_atoms"] is not None:
             data["settings"]["trajectory_atoms"] = [int(i) for i in data["settings"]["trajectory_atoms"]]
-        return yaml.safe_dump(data, sort_keys=False, default_flow_style=None)
-
-    def _write_metadata(self) -> None:
-        with open(self.workdir / "run.yaml", "w") as handle:
-            handle.write(self._metadata())
+        return data
 
     def _restraint_energy(self) -> float:
         if self.restraint_group is None:
@@ -138,10 +156,10 @@ class MetadynamicsRun:
 
     def checkpoint(self) -> None:
         context = self.simulation.context
-        for writer in (self._hills, self._colvar, self._traj, self._sync):
+        for writer in (self._hills, self._colvar, self._traj, self._samples, self._sync):
             if writer is not None:
                 writer.flush()
-        state =context.getState(getPositions=True, getVelocities=True, getParameters=True,
+        state = context.getState(getPositions=True, getVelocities=True, getParameters=True,
                                  getIntegratorParameters=True)
         meta = dict(n_hills=self.n_hills, step=int(context.getStepCount()),
                     time_ps=context.getStepCount() * self.dt,
@@ -218,7 +236,8 @@ class MetadynamicsRun:
                         # Nothing of this is written: a restart continues from the last checkpoint.
                         raise RuntimeError(
                             f"the simulation broke down before t = {t:.3f} ps: values that are not finite "
-                            f"(s = {s} nm, rho = {rho} nm, bias = {bias} kJ/mol, funnel walls = {wall} kJ/mol)")
+                            f"({self.bias.fields[0]} = {s} nm, {self.bias.fields[1]} = {rho} nm, "
+                            f"bias = {bias} kJ/mol, walls = {wall} kJ/mol)")
                     self._colvar.write(t, s, rho, bias, wall)
                 height = self.bias.hill_height(bias)
                 self.bias.grid.add_hill(s, rho, height)
@@ -230,12 +249,19 @@ class MetadynamicsRun:
                         self.sync_walkers()
                 self.bias.push(context)
                 if self._traj is not None and self.n_hills % self.settings.trajectory_hills == 0:
-                    self._traj.write(context.getState(getPositions=True))
+                    if self._samples is None:
+                        state = context.getState(getPositions=True)
+                    else:
+                        # The hill update changes only the bias. Select physical forces directly
+                        # so the energy and coordinates come from one state, even for solute DCDs.
+                        state = context.getState(getPositions=True, getEnergy=True, groups=self._physical_groups)
+                        self._samples.record(state, context.getStepCount(), t, s, rho, wall)
+                    self._traj.write(state)
                 if self.n_hills % self.settings.checkpoint_hills == 0:
                     self.checkpoint()
                     self._log_progress(start_hills, start_time, n_hills)
         finally:
-            for writer in (self._hills, self._colvar, self._traj, self._sync):
+            for writer in (self._hills, self._colvar, self._traj, self._samples, self._sync):
                 if writer is not None:
                     writer.flush()
         if self.n_hills % self.settings.checkpoint_hills:   # not already written in the loop
@@ -252,7 +278,7 @@ class MetadynamicsRun:
             handle.write(line + "\n")
 
     def close(self) -> None:
-        for writer in (self._hills, self._colvar, self._traj, self._sync):
+        for writer in (self._hills, self._colvar, self._traj, self._samples, self._sync):
             if writer is not None:
                 writer.close()
 
@@ -282,13 +308,18 @@ def check_same_run(workdir, now: dict) -> None:
     """Refuse to continue the run in ``workdir`` under other conditions than its ``run.yaml``
     states, before any of its files is touched: its hills and samples would no longer be those
     of one bias and one system. ``now`` holds entries as ``run.yaml`` does; an entry that one
-    side lacks is not judged (a ``run.yaml`` from before the entry existed). The length, the
-    device, the checkpoint interval and how often walkers read each other may change. The set of
+    side lacks is not judged, except that legacy runs always belong to the binding task,
+    with no structure identity. The length, device, checkpoint interval and how often
+    walkers read each other may change. The set of
     walkers may only grow: the workflow refuses a run that leaves a walker with hills out."""
     stored = load_run_metadata(workdir)
+    stored.setdefault("task", "binding")
+    stored.setdefault("structure_id", None)
+    now = {"task": "binding", "structure_id": None, **now}
     if "backend" in now:
         stored.setdefault("backend", "openmm")      # a run.yaml from before the entry existed
-    judged = [(key, key, stored, now) for key in ("funnel", "bias", "grid", "timestep_ps", "system", "backend")]
+    judged = [(key, key, stored, now) for key in
+              ("task", "structure_id", "funnel", "pocket", "bias", "grid", "timestep_ps", "system", "backend")]
     judged += [(f"settings.{key}", key, stored.get("settings", {}), now.get("settings", {}))
                for key in ("trajectory_hills", "trajectory_atoms")]    # one trajectory file has one layout
     differences = [line for name, key, there, here in judged if key in there and key in here
@@ -317,7 +348,7 @@ def rollback_to_checkpoint(workdir) -> dict:
 def discard_run_without_checkpoint(workdir) -> None:
     """Remove the record of a run that never wrote a checkpoint. Such a run starts again from
     nothing, and with walkers no other walker may read the hills it leaves behind."""
-    for name in ("HILLS", "COLVAR", "SYNC", "traj.dcd"):
+    for name in ("HILLS", "COLVAR", "SYNC", "traj.dcd", "energies.csv"):
         (Path(workdir) / name).unlink(missing_ok=True)
 
 

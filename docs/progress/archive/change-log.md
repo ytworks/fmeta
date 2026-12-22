@@ -5,6 +5,90 @@ Older `PROGRESS.md` Change Log entries, newest first. Frozen: insert only at the
 
 <!-- ARCHIVE-INSERT-POINT -->
 
+### 2026-12-21 — [progress] R12, OPM production and ensemble selection trial
+- What: checked the 50,000 membrane frames and five exports (0.2103 nm mean Cα RMSD to input). Tested reweighted medoids, time windows and held-out replicas in all three cases. The product still ranks by full-system potential.
+- Why: test whether the five frames cover reproducible conformations. The trypsin replicas favored different groups in both directions. Equilibrium populations remain unverified.
+- Refs: FM-D19, PR #6, examples/structures/production.md, examples/structures/selection.md.
+
+### 2026-12-21 — [progress] R12, trypsin at 5 × 100 ns
+- What: evaluated 50,000 frames in each direction against the opposite crystal. The five selected PDBs averaged 0.0964 nm global and 0.1051 nm pocket Cα RMSD to 3PTB, 0.2775 and 0.6231 nm to 2PTN. The two crystals differ by just 0.0096 nm globally.
+- Why: check structural accuracy separately from successful execution. On this pair, energy rank predicts little about crystal agreement.
+- Refs: FM-D19, PR #6, examples/structures/production.md.
+
+### 2026-12-21 — [progress] R12, both GPU back ends and short structure runs
+- What: all 20 gates passed on both back ends at 9440fbf. Three 1 ns runs with cuPotential exported five aligned protein PDBs each, both ways for trypsin and Holo to Apo for OPM 5MZJ with Na and 484 POPC. Recomputing each final potential without bias or walls reproduced its logged value.
+- Why: check the full pipeline, ranking and restart on experimental inputs. The short trypsin comparison gives no evidence that the five lowest potentials improve agreement with experiment.
+- Refs: FM-D19, PR #6, bench/results/index.json (9440fbf), examples/structures/README.md.
+
+### 2026-12-21 — [progress] R12, offline Triton compilation
+- What: add GCC and libc headers to the structures target, exercise Triton's compiler during the build and in offline CI. Reproduced the failure on the old image. The new image passed the probe and real inference with the local alignment and network disabled.
+- Why: Boltz CLI import succeeded without a compiler, but Triton builds its driver extension on first GPU use.
+- Refs: FM-D19, Dockerfile, docker/check_boltz.py, PR #6.
+
+### 2026-12-21 — [progress] R12, short examples and CPU preparation of OPM 5MZJ
+- What: add trypsin and A2A examples and a structure-first quick start. On CPU, removed TEP A:2401 from 5MZJ, retained sodium and built a POPC bilayer with 10 pocket residues.
+- Why: provide short checks without changing the production defaults. Only preparation was exercised on the experimental structure.
+- Refs: FM-D19, examples/structures, README.md, PR #6.
+
+### 2026-12-21 — [progress] R12, validate Boltz inputs and membrane placement
+- What: require a local alignment beyond the query, verify SMILES stereochemistry on predicted coordinates and use in-process feature loading. The rotated fixed prediction and ligand recovered their OPM coordinates after a real POPC build on CPU.
+- Why: avoid silent single-sequence runs, mirrored poses and Docker shared-memory exhaustion.
+- Refs: FM-D19, system/boltz.py, tests/test_boltz.py, PR #6.
+
+### 2026-12-21 — [progress] R12 M5–M6, structure workflows and ranked exports
+- What: add ligand-free preparation and equilibration, stage reuse, aligned PDB export and ranking across walkers. Both directions passed on CPU, including a POPC reverse run. GPU validation pending.
+- Why: keep the same physical system across restarts and avoid ranking unmatched energy and coordinate records.
+- Refs: FM-D19, workflow.py, structures.py, tests/test_structure_pipeline.py, PR #6.
+
+### 2026-12-21 — [progress] R12 M4, pocket metadynamics and frame energies
+- What: share the spline, walkers and restart logic between funnel and pocket distances. Log the full physical potential at DCD steps. Analytical, finite difference and restart tests pass in Docker on CPU.
+- Why: remove all ligand forces from the reverse path and exclude artificial potentials from ranking.
+- Refs: FM-D19, engine/pocket.py, engine/runner.py, engine/samples.py, tests/test_pocket.py, PR #6.
+
+### 2026-12-21 — [progress] R12 M2–M3, offline input and reference mapping
+- What: task templates, local MSA validation, cached Boltz prediction, Cα alignment and selected ligand removal. Docker CPU tests with fixed predictions passed, inference not run.
+- Why: preserve the OPM reference frame and recover site membership before removing the ligand.
+- Refs: FM-D19, system/boltz.py, system/alignment.py, system/inputs.py, PR #6.
+
+### 2026-12-21 — [progress] R12 M1, Docker build and offline model preparation
+- What: optional structures target with a hash-pinned Boltz environment, separate cache setup and network isolation. MD image built locally. Boltz image check added to CI. GPU and inference not run.
+- Why: Boltz needs NumPy 1 and GPU PyTorch. Keep the verified OpenMM interpreter independent.
+- Refs: FM-D19, Dockerfile, docker/boltz.lock, scripts/in_docker.sh, PR #6.
+
+### 2026-12-21 — [design] FM-D19, generate aligned Apo and Holo candidates
+- What: plan offline prediction, ligand-free sampling and whole-system energy ranking. No GPU work before permission.
+- Why: the owner wants five protein conformations in the input frame with existing MD assets retained.
+- Refs: R12, `docs/design/structures.md`, `docs/plans/2026-12-21-apo-holo.md`.
+
+### 2026-11-26 — [progress] TYK2 and A2A at 100 ns with the default back end; GPU gates of b3a4a26 with both back ends
+- What: on the 8-GPU machine, on clean b3a4a26 in image d8b9c513… (rebuilt for the new entry): the GPU gates passed with both back ends (f52d66e); both examples by their READMEs with the defaults, 5 × 100 ns, every replica cuPotential without a fallback reason, 100 000 hills, return code 0, containers exit 0, `fmeta analyze` exit 0 at 100 ns and on copies cut at 40, 60 and 80 ns. TYK2: dG0 −25.63 kJ/mol, 95% −47.12 to −4.13 (experiment −47.3, 0.2 below the interval). A2A: −17.99, −38.91 to 2.92 (measurements −33.0 to −27.0, inside). At 40 ns of the same runs −28.52 and −9.72, against −14.85 and −18.64 of the OpenMM runs of 40 ns (differences −13.67 ± 7.04 and +8.92 ± 5.91; image, build and random numbers differ too). Interval width 40 → 100 ns: 31.3 → 43.0 and 14.7 → 41.8. Speeds of the plugin are in `bench/private/` only. Owner 2026-11-26: section C done in this session; all 8 GPUs, each example started as soon as it was built, A2A one replica per GPU on five, TYK2 on three with MPS 2/2/1; the WSL2 host is not pursued.
+- Refs: plan `docs/plans/2026-11-25-cupotential-100ns-examples.md` (complete); FM-D18 (`docs/design/engine.md`); `examples/tyk2_ejm46/README.md`, `examples/a2a_theophylline/README.md`, `README.md`, `docs/roadmap.md` (R11); `bench/results/2026-11-25-b3a4a26d1-*gpu-gates.json`; PR #5.
+
+### 2026-11-25 — [amendment] FM-D13, fifth: under WSL2 the image loads the driver library of Windows
+- What: owner request to run on the Windows machine with an RTX 5090 as well, in Docker. There (WSL2, NVIDIA Container Toolkit 1.17.8, `cuda-compat-mode = "ldconfig"`, Windows driver 610.88 = CUDA 13.3) the toolkit put the image's compatibility `libcuda` 615.71.10 first, and CUDA found no device. `docker/entrypoint.sh` now puts the driver library of Windows first when `/dev/dxg` exists (alone in a directory of its own; no MPS under WSL2); other hosts are unchanged. Verified on that host: the image rebuilt; CUDA now reaches the driver and stops at the next condition, OpenMM's PTX of NVRTC 13.4 on a CUDA 13.3 driver (`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`). So the host needs a Windows driver of the R615 branch (owner action). `fmeta doctor` there selects CPU without saying why (unchanged). Not run on this code: the GPU gates (the 8-GPU session, on the head of PR #5).
+- Why: the compatibility libraries are a Linux mechanism; under WSL2 the only driver is that of Windows, and a container that loads another library fails with an error that names no cause.
+- Refs: FM-D13, fifth amendment (`docs/design/engine.md`); `docker/entrypoint.sh`, `.claude/rules/docker-execution.md`, `docs/gpu-runbook.md`; PR #5.
+
+### 2026-11-25 — [design] FM-D16, fourth amendment: no limit of 40 ns; `run.length_ns` is 100 by default
+- What: owner request of 2026-11-25. The rule that nothing runs longer than 40 ns (owner 2026-11-16; "Nothing runs longer" of the scan) is removed, and `run.length_ns` is 100.0 in `src/fmeta/config.py`, both presets and `docs/configuration.md`. The bias `sig2` from the scan stays; the scan and its tables stay as the record. Values measured at 40 ns stay as measured; a benchmark work directory keeps the length its ligands were prepared with, a new one gets 100 ns, `--length-ns 40` repeats the reported plan. Texts that stated the limit or the old default follow (example READMEs and `fmeta.yaml` comments, set READMEs, `README.md`, `docs/gpu-runbook.md`). The plan of 2026-11-25 holds the runbook of the 100 ns runs of both examples with cuPotential for the 8-GPU session. Verified: `tests/test_config.py` failed with the code default alone (presets and reference) and passes with the three; `ruff`, `check_progress_size.py`, `verify_bench_results.py`, `pytest` in the image (no GPU here). Not run: the GPU gates on this code (the 8-GPU session).
+- Why: the owner's decision; a replica of 40 ns does not converge on its own and the five gave 95% intervals 23.5 and 29.3 kJ/mol wide on the two examples. A run with the defaults takes 2.5 times the GPU time.
+- Refs: FM-D16, fourth amendment (`docs/design/engine.md`); `docs/configuration.md`; plan `docs/plans/2026-11-25-cupotential-100ns-examples.md`.
+
+### 2026-11-17 — [progress] GPU gates of the final code with the review fixes pass with both back ends (80d7dc7)
+- What: third finding of the review of PR #3, fixed in 80d7dc7 (it has no entry of its own): the build process of a benchmark ligand (`fmeta benchmark build`) reads a `config.yaml` from before the key `run.backend` as the set does, as `openmm` (`saved_config`); it read the default `auto` and wrote it back, and the set then refused its own work directory. Its test runs the real build and failed on the code before the fix. Then `scripts/gpu_gates.py` on clean 80d7dc7 (2 GPUs, image 648480d3… of lock ee32ef34…, host driver 595.99.02, `libcuda` 615.71.10 loaded), once as it is (`auto`, which gave cuPotential on both test systems) and once with `--backend openmm`: all 20 passed each (`gpu-tests`: 15 passed, with the 13 constraint cases held to the plugin). Nonbonded energy, force against double-precision PME at 1e-6: in the record of cuPotential OpenMM 1.9e-5, 6.8e-4 and cuPotential 1.7e-6, 4.0e-4 (soluble), 6.4e-6, 7.2e-4 and 1.2e-6, 3.0e-4 (membrane), the funnel groups identical; in the record of OpenMM 1.1e-5, 7.5e-4 and 1.1e-5, 6.5e-4. Periodic images: 1.3e-6 nm, 1.2e-3 kJ/mol (cuPotential); 5.6e-7 nm, 2.6e-4 kJ/mol (OpenMM). Toy values as on 1c09775. CI green on 80d7dc7 (run 44063964423). `ruff`, `check_progress_size.py`, `verify_bench_results.py`, `pytest` 212 passed. Not run again on 80d7dc7: the two examples (they ran on 1c09775), `pytest -m slow`; no walker was added on the GPU.
+- Why: the change gate asks for the gates on the final code of a change to `src/fmeta/`, once per back end; the three fixes came after the records of 1c09775.
+- Refs: FM-D18 (`docs/design/engine.md`); `bench/results/2026-11-17-80d7dc789-cupotential-gpu-gates.json`, `bench/results/2026-11-17-80d7dc789-gpu-gates.json`, `bench/results/index.json`; commits 39bf887, 1331049, 80d7dc7; PR #3, review comments 4597472181, 4597472170, 4597472159; `README.md`, `docs/roadmap.md` (R11).
+
+### 2026-11-17 — [amendment] FM-D18 (review of PR #3, second): the walkers of a replica are made with one back end
+- What: second finding of the review. A new walker is settled against the walkers of its replica that hold hills, before the other runs of the work directory: `auto` follows them, and another back end by name is refused before a device is chosen or a file is touched; a replica whose walkers already differ takes no new walker. Before, `fmeta run WORK --replica 0 --walker 2 --backend cupotential` in a replica made with OpenMM was not refused (the walker conditions are checked by the scheduler, which a call for one walker does not pass), and under `auto` a new walker beside replicas of two back ends got the default. Replicas are unchanged. Verified: the test failed on the code before the fix (the call went on to read the prepared system); `ruff`, `check_progress_size.py`, `verify_bench_results.py`, `pytest` 212 passed. Not run: a walker added to a replica on the GPU; the GPU gates on this code; `pytest -m slow`. Open: the third finding (the build process of a benchmark set from before the key).
+- Why: walkers add each other's hills to their bias, so a walker of another back end makes the bias of the replica a sum of hills from two sets of forces, which FM-D18 rules out for one run; the check has to be where every way of starting a walker passes.
+- Refs: FM-D18, second amendment of 2026-11-17 (`docs/design/engine.md`); `src/fmeta/engine/backend.py` (`settle`), `tests/test_backend.py`, `docs/configuration.md`, `README.md`; PR #3, review comment 4597472170.
+
+### 2026-11-17 — [amendment] FM-D18 (review of PR #3): `auto` gives OpenMM where the plugin's integrator does not solve the constraints; the plan is not complete yet
+- What: correction of the entry below: a review of PR #3 on 1c09775 with three findings was there and was read only after "the plan is complete" was written. First finding fixed here. The plugin's `LangevinMiddleIntegrator` solves rigid three-site water and one atom with one to three partners of one length and one mass (the bonds to hydrogen, but for an atom with four hydrogens), and refuses every other constraint when the Context is made; under `auto` a System with constraints on all bonds got the plugin and the run ended there. `unmet` now counts those constraints (`unsolved_constraints`) where the plugin provides the integrator: `auto` gives OpenMM with the count as the reason, `cupotential` by name is an error before a file is touched, a run with the plugin's force alone goes on. Verified: the decision test failed on the code before the fix; on the GPU the plugin's integrator takes or refuses 13 small systems exactly as counted, with the same number (`pytest -m gpu tests/test_backend.py`: 13 passed); the A2A example has no such constraint (221152 atoms, 193402 constraints; the count takes 1.2 s); `ruff`, `check_progress_size.py`, `verify_bench_results.py`, `pytest` 211 passed. Not run on this code: the GPU gates (they follow on the final code, with both back ends), `pytest -m slow`. Open: the two other findings (the back end of a new walker; the build process of a benchmark set from before the key).
+- Why: the default must run every system that OpenMM runs, and say why it did not take the plugin; a condition that only the plugin's own error names is found when the run has already been started. The rule is read from the plugin's source (0.3.5), so a test asks the plugin itself: a later version with another rule fails that test instead of a run.
+- Refs: FM-D18, amendment of 2026-11-17 (`docs/design/engine.md`); `src/fmeta/engine/backend.py`, `tests/test_backend.py`, `docs/configuration.md`, `README.md`; PR #3, review comment 4597472181.
+
 ### 2026-11-17 — [progress] The A2A example runs with the default back end; the plan of the cuPotential back end is complete (M0 to M4)
 - What: `examples/a2a_theophylline` by the steps of its README on 1c09775 with the default `run.backend: auto` (differences: the host GPUs, `--length-ns 1`, no `--detach`): fetch, split, prepare (221152 atoms), funnel, equilibrate (stock OpenMM, as designed), run (5 replicas of 1 ns on 4 GPUs, four side by side and the fifth after them), status, analyze. Every `rep*/device.json` names cuPotential with force and integrator (the membrane barostat is OpenMM's), `backend_reason` none; `schedule.jsonl` has return code 0 for each replica and `finish` with all five done; 1003 lines in every HILLS; every other step ended with 0. The exit status of the `fmeta run` call itself was not kept, as for TYK2 (the driver script overwrote its log). The value of 1 ns means nothing (no rebinding event in any replica). CI is green on 6b9b5e0, the commit of the gate records (run 44056319585, three jobs). With this the completion conditions of M4 hold: gates of both back ends on the final code, CI green, both examples with the default. Not done: a run of full length with the plugin; the slow tests other than `tests/test_system.py` and `tests/test_membrane.py` on the final code.
 - Why: the plan closes M4, and with it the owner's request of 2026-11-17, when both examples run by their READMEs with the default and their records name cuPotential.

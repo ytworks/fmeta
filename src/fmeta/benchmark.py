@@ -37,6 +37,7 @@ from .engine.backend import recorded
 from .engine.platform import resolve_devices
 from .funnel.geometry import KB, STANDARD_VOLUME
 from .scheduler import Job, Task, directory_lock, is_locked, read_schedule, run_jobs
+from .system.alignment import superposition
 from .workflow import replica_jobs, status_table, unfinished_jobs
 
 SET_KEYS = ("name", "title", "source", "files", "superpose_on", "ligands", "pilot", "config")
@@ -443,19 +444,6 @@ def pdb_ca(path, chain: Optional[str] = None, option: str = "chain") -> dict:
             raise ValueError(f"{path}: residue {key[0]}{key[1]} is in chains {found[key][0]!r} and "
                              f"{line[21]!r}; name the chain with superpose_on.{option}")
     return {key: xyz for key, (_, xyz) in found.items()}
-
-
-def superposition(mobile, target) -> tuple:
-    """The rotation and the translation that put the points ``mobile`` on ``target`` with the
-    least RMSD (Kabsch), and that RMSD: a point x goes to ``rotation @ x + translation``."""
-    mobile, target = np.asarray(mobile, dtype=float), np.asarray(target, dtype=float)
-    centre_mobile, centre_target = mobile.mean(axis=0), target.mean(axis=0)
-    u, _, vt = np.linalg.svd((mobile - centre_mobile).T @ (target - centre_target))
-    proper = 1.0 if np.linalg.det(vt.T @ u.T) >= 0 else -1.0             # a rotation, never a mirror image
-    rotation = vt.T @ np.diag([1.0, 1.0, proper]) @ u.T
-    translation = centre_target - rotation @ centre_mobile
-    deviation = mobile @ rotation.T + translation - target
-    return rotation, translation, float(np.sqrt((deviation ** 2).sum(axis=1).mean()))
 
 
 def _moved_pdb(text: str, rotation: np.ndarray, translation: np.ndarray) -> str:

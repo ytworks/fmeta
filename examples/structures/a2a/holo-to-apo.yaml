@@ -1,0 +1,26 @@
+# Copy to runs/structures/a2a next to download/ from examples/a2a_theophylline/fetch.py.
+# Short check. Omit both ensemble and run blocks for the full 5 × 100 ns defaults.
+task: holo-to-apo
+preset: membrane
+input:
+  complex: download/5mzj_opm.pdb
+  ligand_resname: TEP
+  ligand_chain: A
+  ligand_resid: "2401"
+system:
+  padding: 1.5
+  keep_hetero: [NA]
+membrane:
+  lipid: POPC
+  orient: input
+ensemble:
+  pocket_cv: contacts-water
+  pilot_ps: 10
+  candidates: 6
+  validation_ps: 10
+  validation_repeats: 2
+run:
+  replicas: 1
+  length_ns: 1
+  trajectory_ps: 10
+  backend: auto

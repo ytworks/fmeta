@@ -11,11 +11,13 @@ import openmm.app as app
 import openmm.unit as unit
 
 
-def subset_topology(topology: app.Topology, atoms: Sequence[int]) -> app.Topology:
-    """A topology holding only ``atoms`` (bonds are dropped; DCD does not store them)."""
+def subset_topology(topology: app.Topology, atoms: Sequence[int], *, for_pdb: bool = False) -> app.Topology:
+    """A DCD subset, or a bonded subset without the simulation box for aligned PDBs."""
     keep = set(int(i) for i in atoms)
     out = app.Topology()
-    out.setPeriodicBoxVectors(topology.getPeriodicBoxVectors())
+    if not for_pdb:
+        out.setPeriodicBoxVectors(topology.getPeriodicBoxVectors())
+    copied = {}
     for chain in topology.chains():
         new_chain = None
         for residue in chain.residues():
@@ -26,8 +28,14 @@ def subset_topology(topology: app.Topology, atoms: Sequence[int]) -> app.Topolog
                 if new_chain is None:
                     new_chain = out.addChain(chain.id)
                 if new_residue is None:
-                    new_residue = out.addResidue(residue.name, new_chain, residue.id)
-                out.addAtom(atom.name, atom.element, new_residue)
+                    new_residue = out.addResidue(residue.name, new_chain, residue.id, residue.insertionCode)
+                new_atom = out.addAtom(atom.name, atom.element, new_residue)
+                if for_pdb:
+                    copied[atom.index] = new_atom
+    if for_pdb:
+        for a, b in topology.bonds():
+            if a.index in copied and b.index in copied:
+                out.addBond(copied[a.index], copied[b.index])
     return out
 
 
@@ -52,9 +60,37 @@ def count_dcd_frames(path) -> int:
     return (os.path.getsize(path) - header) // frame
 
 
+def read_dcd(path, n_atoms: int, n_frames: int):
+    """Stream positions and box vectors in nm from our periodic OpenMM DCDs."""
+    header, size = _dcd_layout(path)
+    if size != 56 + 3 * (4 * n_atoms + 8) or os.path.getsize(path) != header + n_frames * size:
+        raise ValueError(f"{path}: DCD layout or frame count disagrees with the checkpoint, resume the run first")
+    axis = np.dtype([("start", "<i4"), ("values", "<f4", (n_atoms,)), ("end", "<i4")])
+    with open(path, "rb") as handle:
+        handle.seek(header)
+        for _ in range(n_frames):
+            raw = handle.read(size)
+            start, a, gamma, b, beta, alpha, c, end = struct.unpack_from("<i6di", raw)
+            coords = np.frombuffer(raw, dtype=axis, count=3, offset=56)
+            if (start != 48 or end != 48 or (coords["start"] != 4 * n_atoms).any()
+                    or (coords["end"] != 4 * n_atoms).any()):
+                raise ValueError(f"{path}: corrupt DCD frame")
+            # OpenMM stores lengths in angstroms and cosines, in CHARMM order.
+            sin_gamma = np.sqrt(1 - gamma**2)
+            cx, cy = c * beta, c * (alpha - beta * gamma) / sin_gamma
+            cz = np.sqrt(c**2 - cx**2 - cy**2)
+            box = np.array([[a, 0, 0], [b * gamma, b * sin_gamma, 0], [cx, cy, cz]]) * 0.1
+            xyz = np.asarray(coords["values"].T, dtype=float) * 0.1
+            if not np.isfinite(xyz).all() or not np.isfinite(box).all() or np.any(np.diag(box) <= 0):
+                raise ValueError(f"{path}: invalid DCD coordinates or box")
+            yield xyz, box
+
+
 def truncate_dcd(path, n_frames: int, first_step: int, interval: int) -> None:
     """Cut a DCD back to its first ``n_frames`` frames and fix the header."""
     header, frame = _dcd_layout(path)
+    if os.path.getsize(path) < header + n_frames * frame:
+        raise ValueError(f"{path}: fewer DCD frames than required by the checkpoint")
     with open(path, "r+b") as handle:
         handle.truncate(header + n_frames * frame)
         handle.seek(8)
@@ -73,6 +109,8 @@ class TrajectoryWriter:
         top = topology if self.atoms is None else subset_topology(topology, self.atoms)
         self._periodic = topology.getPeriodicBoxVectors() is not None
         append = resume_frames is not None and os.path.exists(self.path)
+        if resume_frames and not append:
+            raise ValueError(f"{self.path}: missing DCD frames required by the checkpoint")
         if append:
             truncate_dcd(self.path, resume_frames, 0, interval_steps)
         self._handle = open(self.path, "r+b" if append else "wb")

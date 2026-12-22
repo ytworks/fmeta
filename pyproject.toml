@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fmeta"
 version = "0.1.0"
-description = "Funnel metadynamics framework on top of OpenMM (GPU-ready, membrane-aware)"
+description = "Apo and Holo protein structure generation and binding free energies with OpenMM metadynamics"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
