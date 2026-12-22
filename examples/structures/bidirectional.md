@@ -36,6 +36,21 @@ one equilibrated start per protein after ligand removal and bias pocket
 contacts and hydration. All runs use the existing directional preparation,
 equilibration, pilot and production stages.
 
+### RbsB starting structures
+
+Only one of the first five Boltz-2 predictions preserved the specified
+β-D-ribopyranose stereochemistry. For this study, generate batches of five
+with seeds 0, 1, 2 and 3. Run the same connectivity and stereochemistry
+checks on each prediction. Keep the first five distinct valid models in
+seed order, breaking ties within a batch by descending confidence. Their
+zero-based (seed, rank) pairs were (0, 0), (1, 0), (1, 1), (2, 1) and
+(3, 0). Fourteen models failed stereochemistry and one failed connectivity.
+GMPK and LAO passed all five checks in their respective first batches.
+This retry procedure was specific to this experiment. The standard CLI
+still stops on invalid chemistry.
+
+### Shared candidates and stability checks
+
 Use the same eligibility and [WT reweighting](ensemble-selection.md) in both
 methods. Forward frames must stay in the funnel pocket, retain contacts
 with the original predicted site, preserve at least 30% of predicted pairs
