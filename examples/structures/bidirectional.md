@@ -95,3 +95,48 @@ The protein-only PDBs do not contain the ligand.
 Report overlap between the two sets. Shared frames and repeated picks
 from one trajectory are correlated. The six comparisons do not establish
 equilibrium populations or a causal benefit over ordinary MD.
+
+## Holo → Apo results
+
+All 15 trajectories reached 100 ns. All 5,000 frames per protein were
+eligible and all ten candidates per protein passed both stability checks.
+Pairs of distances are mean global / pocket Cα RMSDs in Å to the original
+Apo crystal. The counts in the last three columns are out of five.
+
+| Protein | Crystals | WT | crossWT | Improved, WT / crossWT | Closer to Apo, WT / crossWT | Shared |
+|---|---:|---:|---:|---:|---:|---:|
+| RbsB | 4.06 / 3.64 | 2.98 / 2.76 | 2.91 / 2.73 | 4 / 4 | 2 / 2 | 4 |
+| GMPK | 5.89 / 6.77 | 2.87 / 3.25 | 3.31 / 3.71 | 5 / 5 | 3 / 3 | 3 |
+| LAO | 4.75 / 5.02 | 3.98 / 4.02 | 3.46 / 3.71 | 3 / 3 | 1 / 2 | 2 |
+
+“Improved” requires both distances to be below the corresponding crystal
+separation. “Closer to Apo” requires both distances to the Apo crystal to
+be smaller than those to the Holo crystal. Each reference gets its own
+global fit. For example, the RbsB WT mean is 2.98 / 2.76 Å from Apo and
+2.76 / 2.50 Å from Holo. Four selections improved over the starting crystal
+and two were closer to Apo.
+
+The equilibrated starts were 4.40 / 3.86, 5.33 / 6.29 and 4.53 / 4.97 Å
+from Apo, respectively. The smallest global RMSDs among all 5,000 frames
+were 0.83, 1.03 and 0.94 Å. Among the ten passing representatives they
+were 1.62, 1.75 and 1.89 Å. Thus some of the closest frames were already
+absent before either five-member selection.
+
+### Retrospective check of selection within the ten candidates
+
+Enumerate all 252 subsets of five passing candidates per protein. The
+uniform mean is the expected error of five drawn without replacement.
+The two minima may come from different sets. Ranks run from 1 (closest
+to the experimental target) to 252 and use identical candidate coordinates
+before PDB rounding. The original target is used only to score the sets.
+
+| Protein | Uniform mean | Minimum mean | WT rank, global / pocket | crossWT rank, global / pocket |
+|---|---:|---:|---:|---:|
+| RbsB | 2.53 / 2.61 | 1.88 / 2.09 | 235 / 176 | 225 / 170 |
+| GMPK | 2.79 / 3.17 | 1.93 / 2.12 | 148 / 139 | 225 / 221 |
+| LAO | 3.89 / 3.93 | 2.92 / 2.79 | 153 / 145 | 37 / 84 |
+
+Only crossWT on LAO beat the uniform mean on both metrics. The coverage
+objectives can favor representatives of residual Holo-like populations.
+The 252 overlapping subsets provide a descriptive comparison, with no
+independence assumption or significance test.
