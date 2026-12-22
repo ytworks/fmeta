@@ -140,3 +140,74 @@ Only crossWT on LAO beat the uniform mean on both metrics. The coverage
 objectives can favor representatives of residual Holo-like populations.
 The 252 overlapping subsets provide a descriptive comparison, with no
 independence assumption or significance test.
+
+## Apo → Holo results
+
+All 15 forward trajectories reached 100 ns. The table gives the mean
+global / pocket Cα RMSDs in Å to the original Holo crystal. Each stage
+has five models. All ten candidates per protein passed both stability
+checks. Every selected protein was closer to Holo than to Apo on both
+metrics. The last column counts shared frames between the two methods.
+
+| Protein | Boltz-2 | Equilibrated | WT | crossWT | Shared |
+|---|---:|---:|---:|---:|---:|
+| RbsB | 0.52 / 0.50 | 0.88 / 0.67 | 0.92 / 0.73 | 0.80 / 0.72 | 3 |
+| GMPK | 0.98 / 0.52 | 1.38 / 0.91 | 2.15 / 1.88 | 1.43 / 1.16 | 2 |
+| LAO | 0.37 / 0.23 | 0.99 / 0.73 | 0.98 / 0.75 | 1.01 / 0.78 | 3 |
+
+### Ligand pose in the experimental Holo frame
+
+Mean ligand heavy-atom RMSDs are in Å. Parentheses count poses within
+2 Å out of five. All 15 Boltz-2 and all 15 equilibrated poses met this
+threshold. Contact recall is the mean fraction of experimental pocket
+residues contacting the selected ligand. The final column uses a local
+pocket fit only as a diagnostic. Both fits preserve the protein–ligand
+geometry.
+
+| Protein | Boltz-2 | Equilibrated | WT | crossWT | Recall, WT / crossWT | Pocket fit, WT / crossWT |
+|---|---:|---:|---:|---:|---:|---:|
+| RbsB | 0.69 | 0.89 | 0.95 (5) | 0.93 (5) | 96.7% / 96.7% | 0.60 / 0.60 |
+| GMPK | 0.47 | 0.73 | 2.18 (3) | 1.31 (4) | 86.3% / 87.4% | 1.72 / 1.33 |
+| LAO | 0.21 | 0.59 | 0.47 (5) | 0.46 (5) | 100% / 100% | 0.42 / 0.44 |
+
+GMPK accounts for most of the difference between the methods. Its fifth
+WT frame, at 53.3 ns, retained 14 of 19 experimental contact residues
+but had a ligand RMSD of 6.23 Å, still 4.55 Å after a local fit. A pose
+can remain stable in two short trials while differing from the crystal.
+The fifth crossWT frame had a 3.01 Å ligand RMSD.
+
+### Selection and sampling diagnostics
+
+Of 5,000 saved frames per protein, 748, 1,913 and 2,140 were eligible for
+RbsB, GMPK and LAO. The first 10 ns carried 94.6%, 81.4% and 66.0% of
+their respective reweighted mass. Both RbsB selections fell entirely
+within the first 1.2 ns. The weight-based effective sample sizes were
+35, 55 and 47, before accounting for time correlations.
+
+The same retrospective comparison of 252 five-member sets gives the
+following results. Triples are global Cα / pocket Cα / ligand. The
+uniform mean is in Å.
+
+| Protein | Uniform mean | WT rank | crossWT rank |
+|---|---:|---:|---:|
+| RbsB | 0.88 / 0.76 / 1.00 | 187 / 70 / 93 | 23 / 61 / 66 |
+| GMPK | 1.95 / 1.58 / 1.75 | 143 / 171 / 177 | 4 / 47 / 72 |
+| LAO | 1.08 / 0.79 / 0.50 | 28 / 77 / 90 | 52 / 120 / 59 |
+
+On these three forward systems crossWT beat the uniform mean on all
+three metrics. Both selections had higher mean errors than the initial
+Boltz-2 predictions on every forward system, including when each frame
+was compared with its own starting prediction. The reverse results and
+the small number of systems give insufficient evidence for changing the
+default selection method.
+
+### Checks across both directions
+
+All 30 production checkpoints had 25 million steps and 1,000 frames.
+We checked 120 unbiased stability traces, replayed both rankings on
+CPU and verified all 60 exported protein PDBs against the deposited
+coordinates in a separate alignment calculation. There were 43 distinct
+frames after accounting for overlap. We also read back all 30 forward
+pose files and checked their periodic images, stereochemistry, contacts
+and symmetry mappings using the Holo PDB connectivity records. The
+largest ligand RMSD change due to SDF rounding was below 0.00002 Å.
