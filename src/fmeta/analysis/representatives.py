@@ -78,14 +78,46 @@ def _history(directory, run, settings, n_hills, n_frames):
     return hills, at, dep[at, 3]
 
 
-def log_weights(directory: Path, n_frames: int, *, coverage: dict | None = None) -> np.ndarray:
+def _sliced(grid, settings, hills, at, mask, start_ps, end_ps):
+    """Fit MBAR separately within each window on its in-grid snapshots, before bound-state filtering."""
+    from . import MAX_SLICES, SLICE_PS
+    from .fes import sliced_log_weights
+
+    result = np.full(len(at), -np.inf)
+    if not mask.any():
+        return result
+    count = min(MAX_SLICES, max(1, math.ceil((end_ps - start_ps) / SLICE_PS)))
+    edges = np.linspace(start_ps, end_ps, count + 1)
+    times, s, rho = hills[at[mask], :3].T
+    indices = np.clip(np.searchsorted(edges, times, side="left") - 1, 0, count - 1)
+    occupied, counts = np.unique(indices, return_counts=True)
+    midpoints = (edges[occupied] + edges[occupied + 1]) / 2
+    work = grid.empty_copy()
+    reduced = []
+    first = 0
+    # Each midpoint includes *all* earlier deposits, even those outside the analysis window.
+    for stop in np.searchsorted(hills[:, 0], midpoints, side="left"):
+        work.add_hills(hills[first:stop, 1], hills[first:stop, 2], hills[first:stop, 5])
+        reduced.append(work.interpolate(s, rho) / settings.kT)
+        first = stop
+    try:
+        result[mask] = sliced_log_weights(np.asarray(reduced), counts)
+    except ArithmeticError as error:
+        raise ValueError(f"MBAR failed for ({start_ps}, {end_ps}] ps: {error}") from error
+    if not np.isfinite(result[mask]).all():
+        raise ValueError("nonfinite MBAR weights")
+    return result
+
+
+def log_weights(directory: Path, n_frames: int, *, coverage: dict | None = None,
+                estimator="tp", split=False) -> np.ndarray:
     """Return (V(t)-c(t))/RT, one value per DCD frame of a single WT replica.
 
     This corrects the metadynamics bias only. The caller chooses the time window
     and conditional ensemble (e.g. bound with zero wall energy), then normalizes.
     The estimator assumes a slowly varying bias and sufficient CV coverage.
-    Optionally record excursions beyond the integration domain, where the
-    simulation clamps the spline but the partition integral has no support.
+    Excursions beyond the grid have log weight -inf. With split=True return
+    columns for the full, first and second half, fitting each MBAR window separately.
     """
     directory = Path(directory)
     run = load_run_metadata(directory)
@@ -110,9 +142,9 @@ def log_weights(directory: Path, n_frames: int, *, coverage: dict | None = None)
             or (grid.sigma_s, grid.sigma_rho) != (settings.sigma_s, settings.sigma_rho)):
         raise ValueError(f"{directory}: inconsistent checkpoint or bias grid")
     hills, at, bias = _history(directory, run, settings, n_hills, n_frames)
-    result = np.empty(n_frames)
+    result = np.zeros(n_frames)
     start = 0
-    for i, stop in enumerate(at):
+    for i, stop in enumerate(at if estimator == "tp" else ()):
         # The contemporaneous hill has not acted on these coordinates yet.
         grid.add_hills(hills[start:stop, 1], hills[start:stop, 2], hills[start:stop, 5])
         result[i] = _log_weight(grid.values, bias[i], settings)
@@ -122,11 +154,21 @@ def log_weights(directory: Path, n_frames: int, *, coverage: dict | None = None)
     error = np.max(np.abs(saved - grid.values))
     if not np.isfinite(result).all() or not error <= 1e-6 * max(1.0, np.abs(saved).max()):
         raise ValueError(f"{directory}: invalid weights or HILLS replay differs from checkpoint")
+    s, rho = hills[:, 1], hills[:, 2]
+    outside = (s < grid.s_min) | (s > grid.s_max) | (rho < 0) | (rho > grid.rho_max)
     if coverage is not None:
-        s, rho = hills[:, 1], hills[:, 2]
-        outside = (s < grid.s_min) | (s > grid.s_max) | (rho < 0) | (rho > grid.rho_max)
         coverage.update(outside_grid_hills=int(outside.sum()), outside_grid_frames=int(outside[at].sum()))
-    return result
+    if estimator not in ("tp", "mbar"):
+        raise ValueError("expected tp or mbar estimator")
+    end = hills[at[-1], 0]
+    half = hills[at[n_frames // 2 - 1], 0] if n_frames > 1 else 0.
+    windows = [(0., end), (0., half), (half, end)]
+    columns = []
+    for lo, hi in (windows if split else windows[:1]):
+        mask = ~outside[at] & (hills[at, 0] > lo) & (hills[at, 0] <= hi)
+        columns.append(_sliced(grid, settings, hills, at, mask, lo, hi) if estimator == "mbar"
+                       else np.where(mask, result, -np.inf))
+    return np.column_stack(columns) if split else columns[0]
 
 
 def _observations(x, w):
@@ -214,7 +256,7 @@ def medoids(x, w, k: int) -> np.ndarray:
     return support[candidates[centers[order]]]
 
 
-def diagnostics(x, w, indices, replica_ids, late_mask) -> dict:
+def diagnostics(x, w, indices, replica_ids, late_mask, *, window_weights=None) -> dict:
     """Check population stability at fixed medoids. Supply weights for *both* time windows.
 
     Window masses average per-replica distributions, so a replica with more eligible
@@ -243,7 +285,12 @@ def diagnostics(x, w, indices, replica_ids, late_mask) -> dict:
         total = totals.sum(axis=1, keepdims=True)
         return np.divide(totals, total, out=np.zeros_like(totals), where=total > 0)
 
-    def window(mask):
+    def window(mask, index):
+        if window_weights is not None:
+            weights = window_weights[index]
+            if weights is None or not by_replica(weights).sum(axis=1).all():
+                return None
+            return np.bincount(labels, weights, minlength=n).tolist()
         per_replica = by_replica(w * mask)
         return per_replica.mean(axis=0).tolist() if per_replica.sum(axis=1).all() else None
 
@@ -251,7 +298,7 @@ def diagnostics(x, w, indices, replica_ids, late_mask) -> dict:
     represented = per_replica.sum(axis=1) > 0
     support = np.count_nonzero(per_replica, axis=0)
     rep_tv = np.abs(per_replica[represented] - mass).sum(axis=1) / 2
-    early_mass, late_mass = window(~late), window(late)
+    early_mass, late_mass = window(~late, 0), window(late, 1)
     warnings = []
     tv = None
     if early_mass is None or late_mass is None:

@@ -48,7 +48,8 @@ def _run_toy(path, **limits):
 def test_grid_coverage_distinguishes_deposits_from_saved_frames(tmp_path):
     _run_toy(tmp_path, s_min=1.25)
     coverage = {}
-    assert np.isfinite(log_weights(tmp_path, 3, coverage=coverage)).all()
+    # Clamped values still contribute to the replay, never to selection.
+    assert np.isneginf(log_weights(tmp_path, 3, coverage=coverage)).all()
     assert coverage == dict(outside_grid_hills=7, outside_grid_frames=3)
 
 
@@ -140,3 +141,42 @@ def test_diagnostics_rebalance_time_windows_and_flag_missing_support():
     assert report["late_mass"] is None and report["early_late_tv"] is None
     assert report["replica_support"] == [2, 1] and report["warnings"]
     json.dumps(report, allow_nan=False)
+
+
+def test_sliced_replay_respects_the_window_but_keeps_prior_hills(tmp_path):
+    settings, grid = _run_toy(tmp_path)
+    hills = read_hills(tmp_path / "HILLS")
+    result = log_weights(tmp_path, 3, estimator="mbar", split=True)
+    assert np.isneginf(result[0, 2]) and np.isneginf(result[1:, 1]).all()
+    # On this short toy there is one slice per window. Its weights are
+    # proportional to exp(V/RT) at the midpoint, up to a common offset.
+    for column, frames, n in ((0, [1, 3, 5], 2), (2, [3, 5], 3)):
+        work = grid.empty_copy()
+        for j in range(n):
+            work.add_hill(hills.s[j], hills.rho[j], hills.height[j])
+        expected = work.interpolate(hills.s[frames], hills.rho[frames]) / settings.kT
+        np.testing.assert_allclose(np.diff(result[-len(frames):, column]), np.diff(expected), atol=1e-10)
+
+
+def test_estimator_padding_sensitivity_with_the_toy_wall():
+    from fmeta.analysis.representatives import _sliced
+    from fmeta.engine.grid import BiasGrid
+
+    toy = make_toy()
+    settings = BiasSettings()
+    hills = np.zeros((4, 7))
+    hills[:, 0] = [1., 2., 3., 4.]
+    hills[:, 1] = [0.75, 0.85, 0.9, 1.]
+    hills[:, 2] = 0.15
+    hills[:, 5] = 3.
+    # Same resolution and visited region with a different amount of unused grid.
+    tp, mbar = [], []
+    for top in (0.8, 1.6):
+        grid = BiasGrid(0.5, 1.5, 101, top, round(top * 100) + 1, 0.05, 0.1)
+        s, rho = np.meshgrid(grid.s, grid.rho)
+        assert toy.funnel.restraint_energy(s, rho).max() > 0
+        grid.add_hill(*hills[0, [1, 2, 5]])
+        tp.append(_log_weight(grid.values, 1., settings))
+        mbar.append(_sliced(grid, settings, hills, np.arange(4), np.ones(4, dtype=bool), 0., 4.))
+    assert tp[1] > tp[0]
+    np.testing.assert_allclose(mbar[0], mbar[1], atol=1e-12)
