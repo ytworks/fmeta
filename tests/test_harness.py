@@ -30,6 +30,12 @@ def test_progress_log_budget():
     assert any("lines" in p for p in check_progress_size.problems_in(good + "x\n" * 200))
 
 
+def test_gpu_tests_cannot_pass_with_skips(monkeypatch):
+    result = gpu_gates.subprocess.CompletedProcess([], 0, stdout="25 passed, 2 skipped in 1.00s\n")
+    monkeypatch.setattr(gpu_gates.subprocess, "run", lambda *a, **kw: result)
+    assert not gpu_gates.run_gpu_tests()["passed"]
+
+
 def record(items, backend="openmm"):
     criteria = {item.name: f"criterion of {item.name}" for item in items}
     tests = dict(name="gpu-tests", passed=True, metrics=dict(summary="2 passed", n_passed=2, seconds=5.0),

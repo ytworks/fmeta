@@ -107,7 +107,8 @@ def run_gpu_tests(root: Path = ROOT) -> dict:
     tail = re.sub(r" in [0-9.]+s\b.*$", "", (result.stdout.strip().splitlines() or [""])[-1])
     passed = re.search(r"(\d+) passed", tail)
     n_passed = int(passed.group(1)) if passed else 0
-    return dict(name="gpu-tests", passed=result.returncode == 0 and n_passed > 0,
+    incomplete = re.search(r"\b[1-9]\d* (?:skipped|xfailed|xpassed)\b", tail)
+    return dict(name="gpu-tests", passed=result.returncode == 0 and n_passed > 0 and not incomplete,
                 metrics=dict(summary=tail, n_passed=n_passed, seconds=seconds),
                 criteria="pytest -m gpu: every GPU test passes and at least one runs")
 
