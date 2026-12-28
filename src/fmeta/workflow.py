@@ -20,6 +20,7 @@ import json
 import logging
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -32,7 +33,7 @@ from .analysis import analyze_replicas, walker_directories
 from .config import Config
 from .engine.backend import build, recorded, resolve, settle
 from .engine.bias import FunnelBias
-from .engine.equilibration import equilibrate
+from .engine.equilibration import assemble_pocket, equilibrate, model_seed
 from .engine.platform import GPU_PLATFORMS, device_record, resolve_devices, select_platform, visible_gpus
 from .engine.pocket import PocketBias, pocket_from_dict
 from .engine.runner import (
@@ -167,12 +168,13 @@ def equilibrate_stage(config: Config, workdir, device: Optional[int] = None) -> 
             run_pilot(workdir, config, prepared, initial, device)
         return prior
     platform, properties = select_platform(config.run.platform, config.run.precision, device)
-    result = equilibrate(prepared, platform, properties, config.equilibration)
+    seed = model_seed(config.equilibration.seed, config.ensemble)
+    result = equilibrate(prepared, platform, properties, replace(config.equilibration, seed=seed))
 
     positions = np.array(result.state.getPositions(asNumpy=True).value_in_unit(unit.nanometer))
     box = np.array(result.state.getPeriodicBoxVectors().value_in_unit(unit.nanometer))
     # The structure has been through dynamics: its ligand is judged by the walls (FM-D7).
-    summary = dict(box_lengths=result.box_lengths.tolist(),
+    summary = dict(seed=seed, box_lengths=result.box_lengths.tolist(),
                    area_per_lipid=result.area_per_lipid, area_drift=result.area_drift,
                    free_blocks=result.free_blocks)
     if config.task != "binding":
@@ -249,8 +251,10 @@ def _run(config: Config, workdir: Path, directory: Path, replica: int, device: O
     state = mm.XmlSerializer.deserialize(initial.decode())
     dt = run_cfg.timestep_fs / 1000.0
 
+    seed = run_cfg.seed + 1000 * replica + (walker or 0) if run_cfg.seed else 0
+    seed = model_seed(seed, config.ensemble)
     system = prepared.system
-    add_barostat(system, temperature, config.system.pressure, prepared.membrane)
+    add_barostat(system, temperature, config.system.pressure, prepared.membrane, seed=seed)
     # asked before the first context of this process, for the memory that the run adds
     gpus_before = visible_gpus() if run_cfg.platform == "auto" or run_cfg.platform in GPU_PLATFORMS else None
     platform, properties = select_platform(run_cfg.platform, run_cfg.precision, device)
@@ -267,15 +271,15 @@ def _run(config: Config, workdir: Path, directory: Path, replica: int, device: O
     backend = resolve(requested, platform.getName(), run_cfg.precision, system, box, parts)
     if backend.reason:
         log.warning("run.backend auto: this run is made with OpenMM itself, because %s", backend.reason)
-    conditions = dict(backend.record(), system=system_conditions(system))     # before forces are replaced
+    conditions = dict(backend.record(), seed=seed, system=system_conditions(system))  # before replacing forces
     if config.task != "binding":
         conditions.update(task=config.task, structure_id=prepared.meta["structure_id"])
-    seed = run_cfg.seed + 1000 * replica + (walker or 0) if run_cfg.seed else 0
-    if seed and config.ensemble:
-        seed = (seed - 1 + 10_000_019 * config.ensemble.model_index) % 2147483646 + 1
     integrator = build(backend, system, temperature, run_cfg.friction, dt, seed, box=box, bias=bias)
     simulation = app.Simulation(prepared.topology, system, integrator, platform, properties)
     simulation.context.setState(state)
+    # A previous equilibration may have saved a different image of each chain.
+    # A binary restart below always restores the original checkpoint unmodified.
+    assemble_pocket(simulation.context, prepared, state)
     # fresh velocities decorrelate replicas and walkers (a restart overwrites them again)
     if seed:
         simulation.context.setVelocitiesToTemperature(temperature * unit.kelvin, seed)
@@ -346,7 +350,9 @@ def _check_backends(workdir, requested):
     """Do not collect a pool of energies that the exporter would refuse to compare."""
     existing = {recorded(path.parent) for pattern in ("rep*/run.yaml", "rep*/w*/run.yaml")
                 for path in workdir.glob(pattern)}
-    if len(existing) > 1 or (requested != "auto" and existing - {requested}):
+    if requested != "auto" and existing - {requested}:
+        raise ValueError(f"recorded back end {', '.join(sorted(existing))} is incompatible with {requested}")
+    if len(existing) > 1:
         raise ValueError("structure ranking requires a single back end across all runs")
 
 
@@ -560,6 +566,9 @@ def run_all(config: Config, workdir, *, controls=False) -> dict:
         return generate(config, workdir, controls=controls)
     if (Path(workdir) / "starts").exists():
         raise ValueError("an ensemble already exists here, use its original command or choose a new directory")
+    # In the binding pipeline, prepare_stage would overwrite even a previous configuration.
+    if config.task != "binding" or config.run.backend != "auto":
+        _check_backends(Path(workdir), config.run.backend)
     # the membrane build and the equilibration use the first device of the run
     device = resolve_devices(config.run.mode, config.run.gpus, config.run.platform)[0]
     prepare_stage(config, workdir, device)

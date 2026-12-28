@@ -92,6 +92,13 @@ def test_reverse_and_help_run_without_the_boltz_environment(wrapper, command):
     assert not any(":/opt/boltz-cache" in mount for mount in _mounts(run))
 
 
+@pytest.mark.parametrize("flag", ["--reselect", "--estimator=mbar"])
+def test_retired_experiment_does_not_download_predictions(wrapper, tmp_path, flag):
+    with pytest.raises(subprocess.CalledProcessError):
+        wrapper("fmeta", "apo-to-holo", flag, "-o", "runs/existing")
+    assert not (tmp_path / "calls").exists()
+
+
 def test_help_like_text_in_a_filename_does_not_disable_inference(wrapper):
     _, run = wrapper("fmeta", "apo-to-holo", "path containing -h here.yaml")
     assert "fmeta:structures" in run and run[run.index("--network") + 1] == "none"

@@ -46,8 +46,10 @@ seed order, breaking ties within a batch by descending confidence. Their
 zero-based (seed, rank) pairs were (0, 0), (1, 0), (1, 1), (2, 1) and
 (3, 0). Fourteen models failed stereochemistry and one failed connectivity.
 GMPK and LAO passed all five checks in their respective first batches.
-This retry procedure was specific to this experiment. The standard CLI
-still stops on invalid chemistry.
+This study used a separate retry procedure. The CLI at that revision
+stopped on invalid chemistry. Current runs use bounded retries and record
+the actual decisions in `boltz/selection.json`. See the [window replay](window-audit.md)
+and [pose checks](pose-audit.md) for what can be verified on the CPU archive.
 
 ### Shared candidates and stability checks
 

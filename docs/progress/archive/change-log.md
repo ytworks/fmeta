@@ -5,6 +5,26 @@ Older `PROGRESS.md` Change Log entries, newest first. Frozen: insert only at the
 
 <!-- ARCHIVE-INSERT-POINT -->
 
+### 2026-12-21 — [progress] R12, directional workflows and controls
+- What: Integrate pilot calibration, WT medoids, unbiased validation, held-out metrics, optional MD and metal controls, and ensemble replay.
+- Why: Keep selection independent of target coordinates, expose drift and detect incomplete or mixed evidence.
+- Refs: PR #6, FM-D19, generation.py, ensemble.py, controls.py, tests/test_structure_pipeline.py.
+
+### 2026-12-21 — [progress] R12, unbiased pilot and representative estimators
+- What: Recorded independent unrestrained pilot CVs and bounded the WT hill scales. Added pre-hill replay, diagnostics, weighted medoid search and a held-out structure evaluator.
+- Why: Separate exploration, reproduction across independent replicas and checks against a held-out target.
+- Refs: PR #6, FM-D19, src/fmeta/engine/pilot.py, src/fmeta/analysis/representatives.py.
+
+### 2026-12-21 — [progress] R12, multi-model inputs and pocket observables
+- What: Added offline model ranking, structural metal retention, temporary contact restraints and contact/water or torsion/radius CVs. Kept the original width CVs. New local solvent CV uses short periodic interactions.
+- Why: Use more starting poses and probe local rearrangements and hydration after ligand removal. Test the new forces in isolation before GPU validation.
+- Refs: PR #6, FM-D19, docs/design/structures.md, tests/test_adaptive_pocket.py, tests/test_structural_inputs.py.
+
+### 2026-12-21 — [progress] R12, separate entry points and offline inference
+- What: Replaced the generic CLI command with apo-to-holo, holo-to-apo and binding. Forward Docker runs stage model assets without mounting the work directory before offline inference.
+- Why: The direction determines the inputs and whether to run Boltz-2.
+- Refs: PR #6, FM-D19, scripts/in_docker.sh, src/fmeta/cli.py.
+
 ### 2026-12-21 — [progress] R12, OPM production and ensemble selection trial
 - What: checked the 50,000 membrane frames and five exports (0.2103 nm mean Cα RMSD to input). Tested reweighted medoids, time windows and held-out replicas in all three cases. The product still ranks by full-system potential.
 - Why: test whether the five frames cover reproducible conformations. The trypsin replicas favored different groups in both directions. Equilibrium populations remain unverified.

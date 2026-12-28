@@ -47,3 +47,56 @@ def test_stable_first_with_supplement_and_population_order():
     winners = stable_selection(x, weights, ids, [True] * 4 + [False] * 2)
     assert set(winners[:4]) == set(range(4))
     assert winners[-1] == 5
+
+
+def test_terminal_resonance_and_side_chain_exchange_do_not_fake_a_lost_pose():
+    chem = pytest.importorskip("rdkit.Chem")
+    top = app.Topology()
+    chain = top.addChain()
+    for name in ("ASP", "GLY", "ALA"):
+        residue = top.addResidue(name, chain)
+        top.addAtom("CA", app.element.carbon, residue)
+        if name == "ASP":
+            for label in ("OD1", "OD2"):
+                top.addAtom(label, app.element.oxygen, residue)
+    ligand = top.addResidue("LIG", top.addChain())
+    for name in "NCNC":
+        top.addAtom(name, app.Element.getBySymbol(name), ligand)
+    fit = [0, 3, 4]
+    xyz = np.array([[.2, .1, .1], [.3, .2, .1], [.1, .2, .1], [.5, .1, .1], [.2, .6, .1],
+                    [.73, .2, .1], [.83, .2, .1], [.95, .25, .1], [.83, .34, .1]])
+    block = chem.MolToMolBlock(chem.MolFromSmiles("NC(=[NH2+])C"))
+    meta = dict(fit_atoms=fit, reference_xyz_nm=xyz[fit], predicted_contacts=[[1, 5, .43]],
+                ligand_molblock=block)
+    p = SimpleNamespace(topology=top, positions=xyz, selection=classify(top, [5, 6, 7, 8]), meta=meta)
+    f = Features.build(p, [0, 1])
+    box = np.eye(3) * 4
+    moved = xyz.copy()
+    moved[[1, 2, 5, 7]] = xyz[[2, 1, 7, 5]]
+    moved[5:] += box[1]
+    drift = f.drift(moved, box, xyz, box)
+    assert drift["pose_nm"] == pytest.approx(0, abs=1e-12)
+    assert drift["contacts"] == 1
+    moved[5:] += [.4, 0, 0]
+    drift = f.drift(moved, box, xyz, box)
+    assert drift["pose_nm"] == pytest.approx(.4)
+    assert drift["contacts"] == 0
+
+
+@pytest.mark.parametrize(("smiles", "count"), [
+    ("COP(=O)([O-])[O-]", 6), ("c1ccccc1", 12), ("CC(=O)O", 1),
+])
+def test_permutations_respect_chemistry(smiles, count):
+    from fmeta.analysis.poses import mappings
+
+    chem = pytest.importorskip("rdkit.Chem")
+    mol = chem.MolFromSmiles(smiles)
+    assert len(mappings(mol, mol)) == count
+
+
+def test_no_enantiomeric_mapping():
+    from fmeta.analysis.poses import mappings
+
+    chem = pytest.importorskip("rdkit.Chem")
+    with pytest.raises(ValueError, match="stereochemistry"):
+        mappings(chem.MolFromSmiles("C[C@H](O)Cl"), chem.MolFromSmiles("C[C@@H](O)Cl"))

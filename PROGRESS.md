@@ -27,9 +27,10 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 
 ## Current Status
 
-R12 in draft PR #6. FM-D19 amended. Both GPU gates and the short and 5 × 100 ns
-ensemble workflows passed on 9e1e31f. All three are exploratory. Neither
-trypsin direction beat the input. See examples/structures/ensemble-production.md.
+R12 merged in PR #6 (421f9bc). FM-D19 amended for #7–#11 in PR #12. Both backends
+passed the CUDA gates on a56530d. Long controls and independent accuracy remain pending.
+In exploratory trials on 9e1e31f, neither trypsin direction beat the input, and no
+forward system beat the initial predictions. See examples/structures/.
 Earlier GPU checks covered single-system energy ranking. Offline Boltz-2
 produced five 2PTN complexes. Both trypsin tasks and
 OPM 5MZJ with 484 POPC completed 5 × 100 ns with cuPotential. All 15 exports
@@ -72,11 +73,11 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 | GPU plan M6: GPCR example (R3) | `examples/a2a_theophylline` (OPM file of 5MZJ): builds without a workaround (221110 atoms, gap LEU208–GLU219 capped, sodium ion kept, 4 disulfide bonds, funnel into the extracellular water, no error in the validation); equilibrated with the 2 ns free stage; membrane production works (5 replicas on one GPU with MPS, about 506 ns/day in total). That run (former default bias) was stopped at about 11 ns when the defaults changed. Run again from its README with the defaults (5 × 40 ns, 47e84f7, 221101 atoms, the five replicas on one GPU with MPS at 106–107 ns/day each, exit 0, one `docker stop` and the same command): dG0 −18.64 kJ/mol (−4.45 kcal/mol), 95% interval −33.31 to −3.97, replicas −33.60 to −4.60, rebinding events 2, 7, 1, 3, 9; the measurement on the simulated construct is −33.0 kJ/mol, all measurements −33.0 to −27.0, inside the interval at its lower end. The site is closed for a 0.3 nm probe in the crystal structure; theophylline left and came back in every replica. R3 is closed. Reported as measured in the README. At 100 ns with the default back end (PR #5, b3a4a26, 221122 atoms, one replica per GPU on five GPUs, every replica cuPotential with force and integrator, 100 000 hills, return code 0): dG0 −17.99 kJ/mol (−4.30 kcal/mol), 95% interval −38.91 to 2.92, replicas −41.95 to 1.68; all measurements inside the interval; the same runs cut at 40 ns −9.72 (+8.92 ± 5.91 from the OpenMM run of 40 ns) |
 | GPU plan M7: benchmark runs (R10) | Pilots (3 ligands per set, 5 × 20 ns, former default bias, commits eeb5302 and f2ea653): the TYK2 pilot is complete (15 runs) and its report is committed as a pilot (`bench/reports/2026-11-16-45055cc99-tyk2`: dG0 −18.96, −11.14 and −23.71 kJ/mol for ejm_44, ejm_31 and ejm_46 against −31.05, −39.92 and −47.32 from experiment; 95% intervals 19 to 62 kJ/mol wide); the A2A pilot is complete (15 runs) and its report is committed as a pilot (`bench/reports/2026-11-16-80bf2209b-a2a`: dG0 −52.81, −65.99 and −90.40 kJ/mol for 4q, 4d and 4e D against −37.18, −43.95 and −50.52 from experiment; 95% intervals 29 to 76 kJ/mol wide; 9 of the 15 replicas left the site once in the 20 ns, 1 of them came back, 6 never left). Both pilot reports hold the headline of the first amendment of FM-D9 (from the samples; `bench/reports/README.md`). The whole sets ran with the defaults from 47e84f7 in fresh work directories (TYK2 10 ligands, A2A 8 ligands, 5 × 40 ns, 90 replicas, every one to its end, both exit 0); reports by the code of 7386d28: `bench/reports/2026-11-16-7386d2881-tyk2` and `-a2a`. Agreement with experiment in kcal/mol, fmeta / FEP+. TYK2: MUE 3.60 / 0.37, offset removed 1.81 / 0.35, Pearson r 0.15 / 0.96; every ligand above experiment (+1.0 to +6.9); experiment inside the 95% interval for 5 of 10; 47 of 50 replicas with a return to the site. A2A: MUE 4.34 / 0.74, offset removed 3.49 / 0.79, Pearson r 0.57 / 0.79; 6 of 8 below experiment (4d −12.0, 4e D −9.3); experiment inside the interval for 7 of 8; 25 of 40 replicas without a return. Intervals 4.3 to 16.4 (TYK2) and 7.0 to 28.9 kcal/mol (A2A) wide against experimental spans of 4.3 and 3.2. R10 is closed. Reported as measured (set READMEs, `README.md`) |
 
-- All 20 GPU gates passed on each back end on clean 9e1e31f, including 21 GPU tests
+- All 20 GPU gates passed on each back end on clean a56530d, including 27 GPU tests
   and the 19 individual items of `fmeta check`. Both records used the official MD
   image on two GPUs, driver 595.112.07, compatibility `libcuda` 615.71.10.
-  - `bench/results/2026-12-21-9e1e31f1e-cupotential-gpu-gates.json` (default `auto`)
-  - `bench/results/2026-12-21-9e1e31f1e-gpu-gates.json` (explicit `openmm`)
+  - `bench/results/2026-12-28-a56530dba-cupotential-gpu-gates.json` (default `auto`)
+  - `bench/results/2026-12-28-a56530dba-gpu-gates.json` (explicit `openmm`)
 - Review of PR #1: three rounds, 9 findings, each fixed in its own commit (FM-D5, FM-D9, FM-D10,
   FM-D11, FM-D15); all 9 threads answered and resolved.
 - Function checks on real systems (783ecff, GPU, short runs): every function of PR #1 that the
@@ -84,7 +85,7 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 - Other checks on `main`, in its image (lock d061e45a…): `ruff check .` and `pytest` (175
   passed) on d4041f9. Operation on a CPU platform is not guaranteed (owner, 2026-11-16, FM-D12):
   `fmeta check --platform CPU` last ran on the source of 2c4ad4e.
-- All four CI jobs passed on 9e1e31f, including the offline Boltz-2 compiler check.
+- [PR #12 checks](https://github.com/ytworks/fmeta/pull/12/checks) cover Python 3.10 and 3.12, the official image and the offline Boltz-2 image.
 - Not verified yet:
   - a binding free energy of a real system with a narrow interval (95% intervals in kJ/mol:
     trypsin −66.9 to 10.4 and −80.5 to −7.6 in two runs, and the value depends on the bias
@@ -106,6 +107,65 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 
 ## Change Log
 
+### 2026-12-28 — [progress] Both CUDA backends passed the formal gates on a56530d
+- What: All 20 gates passed for cuPotential and OpenMM on two idle RTX PRO 6000 GPUs
+  in the official image. Each run passed 27 GPU tests without skips and all 19 check
+  items. The same source passed 346 default CPU tests and 7 slow structure tests.
+- Why: Cover the reviewed implementation, including two-GPU recovery of one missing
+  validation repeat. These checks do not establish structure accuracy.
+- Refs: #11, PR #12, FM-D19, bench/results/index.json (a56530d), docs/gpu-runbook.md.
+
+### 2026-12-28 — [amendment] Separate selection experiments from the product
+- What: Keep automatic TP, equal trajectory shares and WT representatives in fmeta.
+  Move alternative windows, MBAR, ESS, opening, crossWT and re-selection to examples.
+  Solve only the chosen MBAR window with the production spline. Resolve devices per call
+  and require an explicit target for each experiment. Two CUDA tests cover missing repeats.
+- Why: Unverified methods need a separate publication directory. Unused windows, the
+  original device schedule and obsolete target files must not block a comparison.
+- Refs: #11 findings 2–3, FM-D19, examples/structures/selection_experiment.py.
+
+### 2026-12-28 — [amendment] Select a complete noncovalent ligand
+- What: Accept detached amino acids and connected peptides. Explicitly selected Holo
+  evaluation residues share one template and are excluded from the protein fit.
+- Why: Polymer membership cannot be inferred from a chain ID alone. Incomplete bond
+  lists can be resolved from geometry when the original edges and ligand template agree.
+- Refs: #11 review findings 4–5, FM-D19, tests/test_structure_inputs.py and test_structure_accuracy.py.
+
+### 2026-12-28 — [amendment] Match the two metal control compositions
+- What: Selection v3 records the requested metals and other retained groups. Screen both
+  compositions before preparation and keep identical, validated prediction slots. Track
+  specific direct donors and flag ions without direct protein coordination.
+- Why: A composition-blind cache could select an invalid control. A backbone atom could
+  mask a displaced side chain, while an outer-sphere ion always failed.
+- Refs: #11 review finding 1, FM-D19, tests/test_boltz.py.
+
+### 2026-12-28 — [progress] Shared GPU checks for the directional workflows
+- What: On efc6c76 in the official Docker image, all 25 GPU tests and all 19 items of
+  `fmeta check` per backend passed on CUDA with no skips. On two RTX PRO 6000 GPUs,
+  cuPotential and OpenMM each restored one missing repeat in a synthetic re-selection,
+  preserving the other 19 repeats and both production checkpoints.
+- Why: Verify parallel execution and recovery without measuring structure accuracy.
+  All eight GPUs had other jobs. The formal records require two idle GPUs and remain pending.
+- Refs: #11, FM-D19, tests/test_directional_dynamics.py, docs/gpu-runbook.md.
+
+### 2026-12-28 — [progress] CPU checks and historical accuracy
+- What: official Docker CPU suite passed (325), including paired re-selection with a missing
+  repeat. Scoped slow checks covered water and POPC, fixed Boltz predictions and MD controls.
+  Replayed 78 trypsin traces, 60 large-motion candidates, 120 repeat decisions and 30 poses.
+- Why: WT missed the closest reverse frame and lost to uniform sampling on all three pairs.
+  Late candidate means improved on RbsB and LAO but worsened on GMPK. New stability checks,
+  long controls, the independent case and both GPU gates remain pending.
+- Refs: #7–#11, examples/structures/{trypsin,window,pose}-audit.md, compare_accuracy.py.
+
+### 2026-12-28 — [amendment] R12 structure accuracy and repeatable comparisons
+- What: bounded Boltz batches, local metal placement, connected ligands, seeded dynamics,
+  chain imaging, height control, multi-device scheduling, symmetric pose and contact checks,
+  explicit re-selection, experimental MBAR, ESS, opening and crossWT, matched control reports.
+- Why: the old forward selections lost accuracy and reverse selections missed open frames.
+  Require forward gains over both Boltz and MD. Keep the default selector pending evidence.
+- Verified: offline CPU replay of trypsin and three protein pairs. GPU tests not run here.
+- Refs: #7–#11, FM-D19, docs/plans/2026-12-28-apo-holo-corrections.md, examples/structures/*-audit.md.
+
 ### 2026-12-22 — [progress] R12, three production ensembles
 - What: Ran 15 independent 100 ns replicas on 9e1e31f. All 15 exports passed stability checks and independent replay. Matched-site trypsin RMSDs decreased versus earlier exports, but none beat the input.
 - Why: Distinguish stability and small absolute deviations from movement toward the opposite crystal. Replica disagreement makes all three outputs exploratory.
@@ -115,23 +175,3 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 - What: All 20 gates passed with each back end on clean 9e1e31f. Real offline prediction and both trypsin directions ran on cuPotential, including 12 unbiased candidate checks each and matched ordinary MD.
 - Why: Confirm GPU operation and measure movement relative to the input. The mean of five was farther from the target in both 1 ns trials.
 - Refs: PR #6, FM-D19, bench/results/index.json (9e1e31f), examples/structures/README.md.
-
-### 2026-12-21 — [progress] R12, directional workflows and controls
-- What: Integrate pilot calibration, WT medoids, unbiased validation, held-out metrics, optional MD and metal controls, and ensemble replay.
-- Why: Keep selection independent of target coordinates, expose drift and detect incomplete or mixed evidence.
-- Refs: PR #6, FM-D19, generation.py, ensemble.py, controls.py, tests/test_structure_pipeline.py.
-
-### 2026-12-21 — [progress] R12, unbiased pilot and representative estimators
-- What: Recorded independent unrestrained pilot CVs and bounded the WT hill scales. Added pre-hill replay, diagnostics, weighted medoid search and a held-out structure evaluator.
-- Why: Separate exploration, reproduction across independent replicas and checks against a held-out target.
-- Refs: PR #6, FM-D19, src/fmeta/engine/pilot.py, src/fmeta/analysis/representatives.py.
-
-### 2026-12-21 — [progress] R12, multi-model inputs and pocket observables
-- What: Added offline model ranking, structural metal retention, temporary contact restraints and contact/water or torsion/radius CVs. Kept the original width CVs. New local solvent CV uses short periodic interactions.
-- Why: Use more starting poses and probe local rearrangements and hydration after ligand removal. Test the new forces in isolation before GPU validation.
-- Refs: PR #6, FM-D19, docs/design/structures.md, tests/test_adaptive_pocket.py, tests/test_structural_inputs.py.
-
-### 2026-12-21 — [progress] R12, separate entry points and offline inference
-- What: Replaced the generic CLI command with apo-to-holo, holo-to-apo and binding. Forward Docker runs stage model assets without mounting the work directory before offline inference.
-- Why: The direction determines the inputs and whether to run Boltz-2.
-- Refs: PR #6, FM-D19, scripts/in_docker.sh, src/fmeta/cli.py.

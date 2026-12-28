@@ -14,11 +14,12 @@ from ..analysis.conformations import assemble_chains, image_links
 from ..funnel.geometry import compute_cvs
 from ..system.alignment import superposition
 from ..system.imaging import _wrap
+from .equilibration import model_seed
 from .pocket import pocket_from_dict
 from .unbiased import simulate
 
 
-def adapt(settings, values):
+def adapt(settings, values, *, adapt_height=True):
     """Limit initial forcing, avoid a narrow kernel on an unresolved pilot signal.
 
     One observed SD per hill width, bounded around the configured scale. A short
@@ -32,13 +33,26 @@ def adapt(settings, values):
     spread = values.std(axis=0, ddof=1)
     a, b = np.clip(spread, widths * 0.5, widths * 2.0)
     scale = float(np.clip(np.min(spread / widths), 0.25, 1.0))
-    return replace(settings, sigma_s=float(a), sigma_rho=float(b),
-                   height=min(settings.height, 0.2 * settings.kT) * scale)
+    height = min(settings.height, 0.2 * settings.kT) * scale if adapt_height else settings.height
+    return replace(settings, sigma_s=float(a), sigma_rho=float(b), height=height)
+
+
+def _calibrate(config, values):
+    if not config.ensemble.adapt_bias:
+        return config.metad
+    return adapt(config.metad, values, adapt_height=config.ensemble.adapt_height)
 
 
 def _key(config, meta, initial):
     return dict(structure_id=meta["structure_id"], state_sha256=hashlib.sha256(initial).hexdigest(),
-                pilot_ps=config.ensemble.pilot_ps, adapt_bias=config.ensemble.adapt_bias)
+                pilot_ps=config.ensemble.pilot_ps, adapt_bias=config.ensemble.adapt_bias,
+                adapt_height=config.ensemble.adapt_height)
+
+
+def _settings(config):
+    seed = model_seed(config.run.seed, config.ensemble)
+    return dict(seed=(seed + 97531) % 2147483646 + 1 if seed else 0,
+                requested_bias=config.metad.to_dict(), pace_ps=config.metad.pace * config.run.timestep_fs / 1000)
 
 
 def calibrated(workdir, config, meta, initial):
@@ -47,9 +61,12 @@ def calibrated(workdir, config, meta, initial):
         return config.metad
     path = workdir / "equil" / "pilot.json"
     record = json.loads(path.read_text())
-    if record["source"] != _key(config, meta, initial):
+    # Existing pilots always scaled both widths and height when adaptive.
+    if {"adapt_height": True, **record["source"]} != _key(config, meta, initial):
         raise ValueError("pilot belongs to another system or equilibration")
-    bias = adapt(config.metad, record["cvs"]) if config.ensemble.adapt_bias else config.metad
+    if "adapt_height" in record["source"] and any(record.get(k) != v for k, v in _settings(config).items()):
+        raise ValueError("inconsistent pilot seed, requested bias or interval")
+    bias = _calibrate(config, record["cvs"])
     if bias.to_dict() != record["bias"]:
         raise ValueError("inconsistent pilot calibration")
     return bias
@@ -74,11 +91,9 @@ def run_pilot(workdir, config, prepared, initial, device):
         raise ValueError("the input reference must cover at least one pocket Cα for the pilot")
     values, drift = [], []
     pocket = pocket_from_dict(meta["pocket"]) if prepared.funnel is None else None
-    seed = config.run.seed
-    if seed:
-        seed = (seed + 97531) % 2147483646 + 1
-    for coords, lattice, _backend in simulate(prepared, config, xyz, box, config.ensemble.pilot_ps, seed, device,
-                                              samples=100):
+    settings = _settings(config)
+    for coords, lattice, _backend in simulate(prepared, config, reference, box, config.ensemble.pilot_ps,
+                                              settings["seed"], device, samples=100):
         coords = assemble_chains(coords, lattice, links)
         if pocket is not None:
             values.append(pocket.evaluate(coords, lattice))
@@ -91,8 +106,8 @@ def run_pilot(workdir, config, prepared, initial, device):
         rot, trans, rmsd = superposition(coords[indices], reference[indices])
         diff = (coords[indices] @ rot.T + trans - reference[indices])[site]
         drift.append([rmsd, float(np.sqrt(np.mean(np.sum(diff**2, axis=1))))])
-    cfg = adapt(config.metad, values) if config.ensemble.adapt_bias else config.metad
-    record = dict(source=_key(config, meta, initial), seed=seed, backend=_backend, cvs=values,
+    cfg = _calibrate(config, values)
+    record = dict(source=_key(config, meta, initial), **settings, backend=_backend, cvs=values,
                   bias=cfg.to_dict(), global_and_pocket_drift_nm=drift)
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n")

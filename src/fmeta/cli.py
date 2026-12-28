@@ -45,16 +45,18 @@ def _config_from_args(args) -> Config:
             data["ensemble"] = True
         if args.evaluate:
             data["evaluation"] = str(Path(args.evaluate).resolve())
+        if args.evaluate_ligand:
+            data["evaluation_ligand"] = args.evaluate_ligand
         source = dict(data.get("input") or {})
         for name in ("protein", "sequence", "msa", "ligand_smiles", "complex",
-                     "ligand_resname", "ligand_chain", "ligand_resid", "ligand_icode"):
+                     "ligand_resname", "ligand_chain", "ligand_resid", "ligand_icode", "ligand_residues"):
             value = getattr(args, name, None)
             if value is not None:
                 is_path = name in ("protein", "sequence", "msa", "complex")
                 source[name] = str(Path(value).resolve()) if is_path else value
         data["input"] = source
         required = (("protein", "sequence", "msa", "ligand_smiles") if args.command == "apo-to-holo"
-                    else ("complex", "ligand_resname"))
+                    else ("complex",) if source.get("ligand_residues") else ("complex", "ligand_resname"))
         missing = [name for name in required if not source.get(name)]
         if missing:
             raise ValueError(f"{args.command} requires input fields: {', '.join(missing)}")
@@ -94,6 +96,8 @@ def _config_from_args(args) -> Config:
         config.run.per_gpu = args.per_gpu
     if args.platform:
         config.run.platform = args.platform
+    if getattr(args, "backend", None):
+        config.run.backend = args.backend
     check_devices(config.run.mode, config.run.gpus, config.run.per_gpu)
     return config
 
@@ -115,6 +119,8 @@ def _add_setup_options(parser, direction=None) -> None:
             parser.add_argument("--ligand-chain")
             parser.add_argument("--ligand-resid")
             parser.add_argument("--ligand-icode")
+            parser.add_argument("--ligand-residue", action="append", dest="ligand_residues",
+                                metavar="NAME:CHAIN:RESID[:ICODE]", help="repeat for one connected ligand")
     parser.add_argument("--membrane", nargs="?", const="POPC", metavar="LIPID",
                         help="embed in a lipid bilayer (default POPC); the protein must be "
                              "oriented with the membrane normal along z")
@@ -131,6 +137,12 @@ def _add_setup_options(parser, direction=None) -> None:
                         help="replicas that share one GPU at a time (default 1; above 1 start the "
                              "container with scripts/in_docker.sh --mps)")
     parser.add_argument("--platform", help="OpenMM platform (default: auto)")
+
+
+def _evaluation_options(parser):
+    parser.add_argument("--evaluate", metavar="PDB", help="compare against a held-out target after selection")
+    parser.add_argument("--evaluate-ligand", action="append", metavar="NAME:CHAIN:RESID[:ICODE]",
+                        help="ligand in the held-out Holo complex (repeat for one connected group)")
 
 
 def cmd_init(args) -> None:
@@ -220,7 +232,7 @@ def _show_structures(result, workdir):
         for warning in result["warnings"]:
             print(f"Warning: {warning}")
     for row in result["structures"]:
-        path = Path(workdir) / "structures" / row["pdb"]
+        path = Path(workdir) / result.get("output", "structures") / row["pdb"]
         if "mass" in row:
             print(f"{path}   estimated mass {row['mass']:.3f}   stable {row['stability_passed']}")
         else:
@@ -230,17 +242,22 @@ def _show_structures(result, workdir):
 def cmd_export(args) -> None:
     from .generation import replay
     from .structures import export_structures
-    export = replay if (Path(args.workdir) / "starts").is_dir() else export_structures
-    _show_structures(export(args.workdir), args.workdir)
+    if (Path(args.workdir) / "starts").is_dir():
+        result = replay(args.workdir, evaluation=args.evaluate, ligand_selector=args.evaluate_ligand)
+    else:
+        if args.evaluate or args.evaluate_ligand:
+            raise ValueError("evaluation requires an ensemble")
+        result = export_structures(args.workdir)
+    _show_structures(result, args.workdir)
 
 
 def cmd_pipeline(args) -> None:
     from .workflow import format_summary, run_all
     config = _config_from_args(args)
+    kwargs = {}
     if getattr(args, "controls", None):
-        result = run_all(config, args.out, controls=args.controls)
-    else:
-        result = run_all(config, args.out)
+        kwargs["controls"] = args.controls
+    result = run_all(config, args.out, **kwargs)
     if config.task == "binding":
         print(format_summary(result))
     else:
@@ -472,18 +489,21 @@ def main(argv=None) -> None:
 
     sub = commands.add_parser("export", help="export five selected protein structures aligned to the input")
     sub.add_argument("workdir")
+    _evaluation_options(sub)
     sub.set_defaults(func=cmd_export)
 
     for task, description in (("apo-to-holo", "predict a complex with offline Boltz-2 and sample bound structures"),
                               ("holo-to-apo", "remove the selected ligand and sample the pocket")):
         sub = commands.add_parser(task, help=description)
         _add_setup_options(sub, task)
-        sub.add_argument("--evaluate", metavar="PDB", help="compare against a held-out target after selection")
+        _evaluation_options(sub)
+        sub.add_argument("--backend", choices=BACKENDS, help="override run.backend")
         sub.add_argument("--controls", choices=("md", "metals"), help="add matched ordinary MD or a metal comparison")
         sub.set_defaults(func=cmd_pipeline, ligand_xml=None)
 
     sub = commands.add_parser("binding", help="prepare, equilibrate, run and analyse binding free energy")
     _add_setup_options(sub)
+    sub.add_argument("--backend", choices=BACKENDS, help="override run.backend")
     sub.set_defaults(func=cmd_pipeline)
 
     sub = commands.add_parser(

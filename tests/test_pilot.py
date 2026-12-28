@@ -7,7 +7,7 @@ import openmm.app as app
 import pytest
 
 from fmeta.engine.grid import BiasSettings
-from fmeta.engine.pilot import adapt, run_pilot
+from fmeta.engine.pilot import adapt, calibrated, run_pilot
 from fmeta.engine.pocket import PocketCV
 from fmeta.system.selection import classify
 
@@ -42,8 +42,9 @@ def test_pilot_ignores_independent_protein_image_changes(tmp_path, monkeypatch):
     meta = dict(structure_id="toy", fit_atoms=ca, pocket_atoms=ca, pocket=cv.to_dict())
     prepared = SimpleNamespace(topology=topology, selection=classify(topology, []), positions=xyz, meta=meta,
                                funnel=None)
-    config = SimpleNamespace(ensemble=SimpleNamespace(pilot_ps=1., adapt_bias=True), run=SimpleNamespace(seed=1),
-                             metad=BiasSettings())
+    config = SimpleNamespace(ensemble=SimpleNamespace(pilot_ps=1., adapt_bias=True, adapt_height=False,
+                                                     model_index=0),
+                             run=SimpleNamespace(seed=1, timestep_fs=2.), metad=BiasSettings())
 
     def moved_chain(*args, **kwargs):
         for shift in box[:2]:
@@ -57,3 +58,13 @@ def test_pilot_ignores_independent_protein_image_changes(tmp_path, monkeypatch):
     report = json.loads((tmp_path / "equil/pilot.json").read_text())
     np.testing.assert_allclose(report["cvs"], [cv.reference, cv.reference], atol=1e-12)
     np.testing.assert_allclose(report["global_and_pocket_drift_nm"], 0, atol=1e-12)
+    assert report["bias"]["height"] == config.metad.height
+    assert report["bias"]["sigma_s"] < config.metad.sigma_s
+    config.ensemble.adapt_height = True
+    with pytest.raises(ValueError, match="pilot"):
+        calibrated(tmp_path, config, meta, initial)
+    config.ensemble.model_index = 1
+    other = tmp_path / "other"
+    (other / "equil").mkdir(parents=True)
+    run_pilot(other, config, prepared, initial, None)
+    assert json.loads((other / "equil/pilot.json").read_text())["seed"] != report["seed"]

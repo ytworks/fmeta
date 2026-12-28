@@ -85,9 +85,12 @@ configure_fmeta_direction() {
     esac
     if [[ -n "$BOLTZ_DIR" ]]; then return 0; fi
     for arg in "$@"; do
-        case "$arg" in
+        case "${arg%%=*}" in
             --) break ;;
             -h|--h|--he|--hel|--help) return 0 ;;
+            --window|--estimator|--mixing|--shortlist|--selector|--reselect)
+                echo "Use python examples/structures/selection_experiment.py on a completed run." >&2
+                exit 2 ;;
         esac
     done
     BOLTZ_DIR="${FMETA_BOLTZ_CACHE:-$HOME/.cache/fmeta/boltz2}"

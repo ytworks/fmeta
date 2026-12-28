@@ -44,9 +44,7 @@ def _system(prepared, temperature, pressure, seed):
         if (force.getForceGroup() == prepared.restraint_group or force.getName() in removable or posres
                 or hasattr(force, "getDefaultPressure")):
             system.removeForce(i)
-    add_barostat(system, temperature, pressure, prepared.membrane)
-    if seed:
-        system.getForce(system.getNumForces() - 1).setRandomNumberSeed(seed)
+    add_barostat(system, temperature, pressure, prepared.membrane, seed=seed)
     return system
 
 

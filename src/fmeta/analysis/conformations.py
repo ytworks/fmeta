@@ -10,13 +10,18 @@ from scipy.spatial.distance import cdist, pdist
 
 from ..system.alignment import ca_chains, superposition
 from ..system.imaging import _wrap
+from .poses import local_ligand, mappings, molecule, pose_rmsd
 
 
 def image_links(prepared):
+    return chain_links(prepared.topology, prepared.selection.protein, prepared.positions)
+
+
+def chain_links(topology, protein, positions):
     """Choose a tree of short inter-chain contacts once, in the prepared assembly."""
-    protein = set(prepared.selection.protein)
+    protein = set(protein)
     chains = []
-    for chain in prepared.topology.chains():
+    for chain in topology.chains():
         indices = [a.index for a in chain.atoms() if a.index in protein]
         if indices:
             chains.append(np.asarray(indices))
@@ -26,10 +31,10 @@ def image_links(prepared):
     placed = chains.pop()
     links = []
     while chains:
-        tree = cKDTree(prepared.positions[placed])
+        tree = cKDTree(positions[placed])
         choices = []
         for i, group in enumerate(chains):
-            distances, nearest = tree.query(prepared.positions[group])
+            distances, nearest = tree.query(positions[group])
             j = np.argmin(distances)
             choices.append((distances[j], i, placed[nearest[j]], group[j]))
         _, i, parent, child = min(choices)
@@ -60,10 +65,12 @@ class Features:
     counts: np.ndarray
     ligand: np.ndarray
     contacts: np.ndarray
+    contact_residues: np.ndarray
+    permutations: np.ndarray
     links: tuple
 
     @classmethod
-    def build(cls, prepared, site):
+    def build(cls, prepared, site, *, workdir=None):
         meta = prepared.meta
         atoms = list(prepared.topology.atoms())
         ca = [i for _, indices in ca_chains(prepared.topology).values() for i in indices]
@@ -74,19 +81,29 @@ class Features:
                        and a.name not in ("CA", "N", "C", "O", "OXT")] or [ca[i]]
             side.extend(indices)
             group.extend([j] * len(indices))
+        ligand = np.asarray(prepared.selection.heavy_atoms("ligand"), dtype=int)
+        permutations = np.arange(len(ligand))[None, :]
+        if len(ligand) > 1:
+            mol = molecule(prepared, workdir)
+            permutations = mappings(mol, mol)
+        # A single predicted pair still defines each temporary equilibration restraint.
+        # For retention, every heavy atom of each of those residues can make the contact.
+        residues = dict.fromkeys(atoms[i].residue for i, _, _ in meta.get("predicted_contacts", []))
+        contacts = [(a.index, j) for j, res in enumerate(residues) for a in res.atoms()
+                    if a.element and a.element.symbol != "H"]
+        indices, groups = np.array(contacts, dtype=int).reshape(-1, 2).T
         return cls(np.array(meta["fit_atoms"]), np.array(meta["reference_xyz_nm"]), np.array(ca)[site],
                    np.array(side), np.array(group), np.bincount(group)[:, None],
-                   np.array(prepared.selection.heavy_atoms("ligand"), dtype=int),
-                   np.array([p[:2] for p in meta.get("predicted_contacts", [])], dtype=int).reshape(-1, 2),
-                   image_links(prepared))
+                   ligand, indices, groups, permutations, image_links(prepared))
 
     def contacts_kept(self, xyz, box):
-        """Fraction of originally contacting residues retaining their closest pair within 0.5 nm."""
+        """Fraction of initially contacting residues within 0.5 nm of any ligand heavy atom."""
         if not len(self.contacts):
             return None
-        i, j = self.contacts.T
-        delta = _wrap(xyz[i] - xyz[j], box)
-        return float(np.mean(np.sum(delta**2, axis=1) <= 0.5**2))
+        delta = xyz[self.contacts, None] - xyz[self.ligand]
+        nearest = _wrap(delta.reshape(-1, 3), box).reshape(delta.shape)
+        touching = np.any(np.sum(nearest**2, axis=2) <= 0.5**2, axis=1)
+        return len(np.unique(self.contact_residues[touching])) / int(self.contact_residues[-1] + 1)
 
     def vector(self, xyz, box):
         # A common fitted frame makes the descriptor comparable across Boltz starts.
@@ -118,13 +135,10 @@ class Features:
         result = dict(global_nm=global_nm, pocket_nm=rms(displacement(self.pocket)))
         if self.ligand.size:
             # Image each ligand in its own unrotated NPT cell before the protein fit.
-            def local_ligand(coords, lattice):
-                ligand = coords[self.ligand]
-                offset = (ligand.mean(axis=0) - coords[self.pocket].mean(axis=0))[None, :]
-                return ligand + _wrap(offset, lattice) - offset
-
-            delta = local_ligand(xyz, box) @ rotation.T + shift - local_ligand(initial, initial_box)
-            result.update(pose_nm=rms(delta), contacts=self.contacts_kept(xyz, box))
+            current = local_ligand(xyz[self.ligand], xyz[self.pocket], box)
+            reference = local_ligand(initial[self.ligand], initial[self.pocket], initial_box)
+            result.update(pose_nm=pose_rmsd(current @ rotation.T + shift, reference, self.permutations),
+                          contacts=self.contacts_kept(xyz, box))
         return result
 
 
