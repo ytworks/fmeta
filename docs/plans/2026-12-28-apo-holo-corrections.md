@@ -160,10 +160,11 @@ CPU replay reproduces the original [trypsin windows](../../examples/structures/t
 and [ligand measurements](../../examples/structures/pose-audit.md).
 These archives preserve the historical eligibility and validation rules.
 
-On efc6c76, 25 GPU tests passed and each backend passed all 19 `fmeta check`
-items on shared CUDA devices, including the POPC checks. A synthetic two-chain
-test exercised parallel production and re-selection on two GPUs per backend.
-With one of 20 repeats withheld, only the missing repeat ran again.
-The [formal gates](../gpu-runbook.md) still need two idle GPUs. Real-system
-candidate checks, matched long MD, height comparisons, directional membrane
-runs and independent structure accuracy remain unverified on this revision.
+On clean revision `a56530d`, the [formal gates](../gpu-runbook.md) passed on
+two idle CUDA GPUs for both [cuPotential](../../bench/results/2026-12-28-a56530dba-cupotential-gpu-gates.json)
+and [OpenMM](../../bench/results/2026-12-28-a56530dba-gpu-gates.json).
+Each run passed 27 GPU tests and all 19 `fmeta check` items, including POPC.
+The re-selection test moved from a saved sequential configuration to two GPUs,
+restored one missing repeat and preserved the other 19 and both checkpoints.
+Real-system candidate checks, matched long MD, height comparisons, directional
+membrane runs and independent structure accuracy remain unverified on this revision.

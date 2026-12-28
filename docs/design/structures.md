@@ -176,8 +176,8 @@ comparisons describe sampled behaviour and do not enter the ranking.
 
 ### FM-D19 amendment — Accuracy and reproducible selection (2026-12-28)
 
-Status: Accepted for implementation. Shared CUDA checks passed on efc6c76.
-Dedicated GPU gates and independent accuracy validation are pending.
+Status: Accepted. Both backends passed the [formal CUDA gates](../../bench/results/index.json)
+on a56530d. Independent structure accuracy remains unverified.
 Issues #7–#11. See the [evaluation protocol](../plans/2026-12-28-apo-holo-corrections.md).
 
 The primary objective is accuracy against the original experimental endpoint.
