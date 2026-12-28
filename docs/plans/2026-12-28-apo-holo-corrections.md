@@ -81,45 +81,69 @@ scripts/in_docker.sh --offline --gpus 0,1 fmeta holo-to-apo "$inputs/reverse.yam
   --gpus all -o "$out/holo-to-apo" --controls md --evaluate "$inputs/apo.pdb"
 ```
 
-A complete work directory includes the prepared systems, state, pilot, full
-solvated DCDs, energy logs, HILLS, COLVAR and checkpoints. Reuse it for the
-following paired comparisons. A saved partial CPU archive is insufficient.
-The directional command can complete missing challenges. Export never
-launches dynamics. An unavailable crossWT result leaves the WT publication
-in place and must be reported as unavailable.
+## Selection experiments
+
+Use [selection_experiment.py](../../examples/structures/selection_experiment.py)
+from the source checkout. Supply a completed ensemble with full solvated DCDs,
+energy logs, HILLS, COLVAR, checkpoints, prepared systems and pilot states.
+The script reads the saved sampling plan and never restarts production.
+It ignores saved evaluation paths. Specify the target again when scoring.
+
+| Script option | Behaviour |
+|---|---|
+| `--window` | `auto` prefers the second half. Explicit `full` and `second_half` never fall back. |
+| `--estimator` | `tp` or `mbar`. MBAR solves only the requested interval. |
+| `--mixing` | `equal` or `ess` for the selected interval. |
+| `--shortlist` | `wt` or `opening`. Opening requires reverse contacts-water with ten candidates and ten weighted frames. |
+| `--selector` | `wt` or `crosswt`. CrossWT needs at most ten candidates and five passes from at least two trajectories. |
+| `--reselect` | Run missing stability checks. Without this flag, incomplete validation stops replay. |
+
+The following Bash example uses the product work directories above. Supply
+`--mode`, `--gpus` or `--per-gpu` with `--reselect` to change scheduling for
+this invocation. An explicit multi-GPU list overrides a saved sequential
+schedule. Follow the [MPS instructions](../gpu-runbook.md) for multiple jobs
+per GPU. The first five options determine the output directory under
+`selections/`, even with all default values. Product outputs in `structures/`
+remain intact.
 
 ```bash
+experiment=examples/structures/selection_experiment.py
 for task in apo-to-holo holo-to-apo; do
   work="$out/$task"
-  scripts/in_docker.sh --offline python examples/structures/compare_accuracy.py "$work"
+  target=(--evaluate "$inputs/apo.pdb")
+  if [ "$task" = apo-to-holo ]; then
+    target=(--evaluate "$inputs/holo.pdb" --evaluate-ligand "$ligand")
+  fi
   for window in full second_half; do
-    scripts/in_docker.sh --offline --gpus 0,1 fmeta -v "$task" --reselect \
-      -o "$work" --gpus all --window "$window"
-    scripts/in_docker.sh --offline fmeta export "$work" --window "$window" --selector crosswt
-    for selector in wt crosswt; do
-      scripts/in_docker.sh --offline python examples/structures/compare_accuracy.py "$work" \
-        --selection "$window-tp-equal-wt-$selector"
-    done
-    for option in '--mixing ess' '--estimator mbar'; do
-      scripts/in_docker.sh --offline --gpus 0,1 fmeta "$task" --reselect \
-        -o "$work" --gpus all --window "$window" $option
-    done
+    run=(scripts/in_docker.sh --offline --gpus 0,1 python "$experiment" "$work"
+         --window "$window" --reselect --gpus all "${target[@]}")
+    "${run[@]}"
+    "${run[@]}" --mixing ess
+    "${run[@]}" --estimator mbar
     if [ "$task" = holo-to-apo ]; then
-      scripts/in_docker.sh --offline --gpus 0,1 fmeta "$task" --reselect \
-        -o "$work" --gpus all --window "$window" --shortlist opening
-      scripts/in_docker.sh --offline fmeta export "$work" --window "$window" \
-        --shortlist opening --selector crosswt
+      "${run[@]}" --shortlist opening
     fi
+    scripts/in_docker.sh --offline python "$experiment" "$work" \
+      --window "$window" --selector crosswt "${target[@]}"
+    scripts/in_docker.sh --offline python examples/structures/compare_accuracy.py \
+      "$work" --selection "$window-tp-equal-wt-wt"
   done
 done
 ```
 
-Read the actual `window`, `selection_diagnostics`, `diagnostics.first_10ns_mass`,
-`replicas`, `validation`, `comparison` and `evaluation` in each summary.
+Inspect `window`, `selection_diagnostics`, `replicas`, `validation`,
+`comparison` and optional `evaluation` in each summary. Whole-run and
+split diagnostics always use TP with equal trajectory weights. The
+selected interval uses the requested estimator and mixing. A missing
+crossWT result leaves the WT publication intact.
+
 The same validation path identifies the same challenge across windows.
-Verbose output counts missing repeats before each dispatch. Check the MD
-report with the corresponding name under `selections/`. The report rejects
-different targets, starting states, backends, replica sets and frame counts.
+Use `-v` to count missing repeats before dispatch. Add `--controls md` to
+`--reselect` to compute or rescore the matched control. Its report is
+`controls.json` in the selection directory. The comparison script otherwise
+reads the product control report. It checks the target, ligand, starting
+states, backend, replica set and frame counts. Metal comparisons require
+fresh production with the directional command.
 
 For the height comparison set `ensemble.adapt_height: false` in a second
 configuration with identical inputs, seeds and widths. Use a new output

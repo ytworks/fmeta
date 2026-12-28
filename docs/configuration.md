@@ -148,29 +148,14 @@ set `evaluation_ligand: ["GLC:B:1", "GLC:B:2"]`. Evaluation may complete
 partial CONECT records using heavy-atom coordinates only if all recorded
 bonds, template connectivity and stereochemistry agree. All selected
 residues are excluded from protein alignment. Without an explicit
-selector or a unique match, automatic evaluation can report
-protein errors alone. The input target is never used to choose predictions.
+selector, automatic evaluation can report protein errors alone if no ligand
+matches. Ambiguous matches require an explicit selection. The target is
+never used to choose predictions.
 
-Both directional commands and `export` support these analysis options.
-
-| Flag | Default | Other choices |
-|---|---|---|
-| `--window` | `auto` | `full` or `second_half`. Explicit windows never fall back. |
-| `--estimator` | `tp` | `mbar` fits a sliced bias model separately per trajectory and window. |
-| `--mixing` | `equal` | `ess` weights contributing trajectories by their conditional Kish ESS. |
-| `--shortlist` | `wt` | `opening` requires ten candidates, reverse contacts-water and at least ten weighted frames. |
-| `--selector` | `wt` | `crosswt` requires at most ten candidates and five passes from at least two trajectories. |
-
-Use `fmeta holo-to-apo --reselect -o WORKDIR --window full` or its forward
-counterpart to compute missing checks from completed full trajectories. It
-reads the saved configuration, allows a different GPU list and evaluation,
-and skips prediction, preparation, equilibration and production. Add
-`--controls md` to compute or rescore ordinary MD. A metal switch requires
-fresh production. `export` only reads existing checks. Old forward traces
-lack symmetry-aware geometry and need new checks. Nondefault choices write
-to `selections/WINDOW-ESTIMATOR-MIXING-SHORTLIST-SELECTOR/`. Re-evaluating
-the same selection replaces that report. The default uses `structures/`.
-See the [comparison procedure](plans/2026-12-28-apo-holo-corrections.md).
+The directional commands and `export` use the same automatic window, TP
+weights, equal contributions from represented trajectories and WT medoids.
+Use the [offline comparison script](plans/2026-12-28-apo-holo-corrections.md#selection-experiments)
+to explore other methods. Its results stay under `selections/`.
 
 - `--controls md` adds independent ordinary MD of the requested production
   length from each replica's equilibrated system. `controls/summary.json`

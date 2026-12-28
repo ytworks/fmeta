@@ -71,6 +71,17 @@ def test_forward_rejects_md_regression_and_missing_ligand(tmp_path):
         compare(tmp_path)
 
 
+def test_experiment_uses_its_own_control_report_and_canonical_ligand(tmp_path):
+    summary, controls = _reports(tmp_path, selection="selections/group")
+    folder = tmp_path / "selections/group"
+    selectors = ["GLC:B:1", "GLC:B:2"]
+    summary["evaluation"]["evaluation_ligand"] = selectors
+    controls["evaluation_ligand"] = selectors[::-1]
+    (folder / "summary.json").write_text(json.dumps(summary))
+    (folder / "controls.json").write_text(json.dumps(controls))
+    assert compare(tmp_path, "group")["evaluation_ligand"] == selectors
+
+
 def test_reverse_accuracy_reports_uniform_five_only_when_available(tmp_path):
     summary, _ = _reports(tmp_path, reverse=True, selection="selections/test")
     report = compare(tmp_path, "test")

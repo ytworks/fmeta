@@ -9,7 +9,6 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
-from .analysis.selection import Selection
 from .config import Config
 from .engine.platform import resolve_devices
 from .ensemble import select
@@ -136,10 +135,10 @@ def _model_hashes(starts):
             for p in starts]
 
 
-def generate(config, workdir, *, controls=False, selection=None, expected_models=None):
+def generate(config, workdir, *, controls=False, expected_models=None):
     root = Path(workdir)
-    selection = selection or Selection()
-    selection.validate(config)
+    if not config.ensemble:
+        raise ValueError("generation requires an ensemble")
     if config.run.replicas < 1 or config.run.length_ns <= 0:
         raise ValueError("structure runs need a positive length and at least one replica")
     steps = config.run.timestep_fs * config.metad.pace / 1000.0
@@ -156,32 +155,13 @@ def generate(config, workdir, *, controls=False, selection=None, expected_models
         if expected_models is not None and _model_hashes(starts) != expected_models:
             raise ValueError("metal comparison requires the same Boltz-2 starting models")
         _production(root, starts, devices)
-        result = select(root, config, starts, devices, selection=selection)
+        result = select(root, config, starts, devices)
         if controls:
-            _compare(root, config, starts, devices, alternate, selection)
+            _compare(root, config, starts, devices, alternate)
     return result
 
 
-def reselect(config, workdir, *, controls=False, selection=None):
-    """Run missing challenges without touching the preparation or production checkpoints."""
-    if controls == "metals":
-        raise ValueError("metal comparisons require new production and cannot use --reselect")
-    root = Path(workdir)
-    with directory_lock(root):
-        saved = Config.load(root / "config.yaml")
-        prior = replace(saved, evaluation=config.evaluation, evaluation_ligand=config.evaluation_ligand,
-                        run=replace(saved.run, gpus=config.run.gpus))
-        if config.to_dict() != prior.to_dict():
-            raise ValueError("--reselect requires the original ensemble settings")
-        starts = _check_starts(root, saved, complete=True)
-        devices = resolve_devices(config.run.mode, config.run.gpus, config.run.platform, per_gpu=config.run.per_gpu)
-        result = select(root, config, starts, devices, selection=selection)
-        if controls:
-            _compare(root, config, starts, devices, None, selection)
-        return result
-
-
-def replay(workdir, *, selection=None, evaluation=None, ligand_selector=None):
+def replay(workdir, *, evaluation=None, ligand_selector=None):
     root = Path(workdir)
     with directory_lock(root):
         config = Config.load(root / "config.yaml")
@@ -189,7 +169,7 @@ def replay(workdir, *, selection=None, evaluation=None, ligand_selector=None):
             config = replace(config, evaluation=str(Path(evaluation).resolve()), evaluation_ligand=ligand_selector)
         elif ligand_selector:
             config = replace(config, evaluation_ligand=ligand_selector)
-        return select(root, config, _check_starts(root, config, complete=True), None, replay=True, selection=selection)
+        return select(root, config, _check_starts(root, config, complete=True), None, replay=True)
 
 
 def _metal_variant(config):
@@ -209,7 +189,7 @@ def _metal_variant(config):
     return second, enabled, metals
 
 
-def _compare(root, config, starts, devices, alternate, selection):
+def _compare(root, config, starts, devices, alternate):
     """An opt-in experiment, kept separate from the five published predictions."""
     from .controls import compare
 
@@ -219,7 +199,7 @@ def _compare(root, config, starts, devices, alternate, selection):
     second, enabled, metals = alternate
     other = _metal_workdir(root, enabled)
     expected = _model_hashes(starts) if config.task == "apo-to-holo" else None
-    generate(second, other, controls="md", selection=selection, expected_models=expected)
+    generate(second, other, controls="md", expected_models=expected)
     counterpart = json.loads((other / "controls/summary.json").read_text())
     table = dict(metals=sorted(metals), original_keeps_metals=enabled, original=original["mean"],
                  comparison=counterpart["mean"], comparison_path=str(other.relative_to(root)))

@@ -9,13 +9,16 @@ import json
 import math
 from pathlib import Path
 
+from fmeta.config import normalize_evaluation_ligand
+
 
 def _check_match(summary, evaluation, controls):
     if summary["task"] != controls["task"] or summary["task"] not in ("apo-to-holo", "holo-to-apo"):
         raise ValueError("expected the same directional task")
-    if not evaluation["target_sha256"] or evaluation["target_sha256"] != controls["target_sha256"]:
+    if not evaluation["target_sha256"] or evaluation["target_sha256"] != controls.get("target_sha256"):
         raise ValueError("target hashes differ")
-    if evaluation["evaluation_ligand"] != controls["evaluation_ligand"]:
+    if normalize_evaluation_ligand(evaluation["evaluation_ligand"]) != normalize_evaluation_ligand(
+            controls["evaluation_ligand"]):
         raise ValueError("evaluation ligand selectors differ")
 
     starts = summary["starts"]
@@ -46,7 +49,12 @@ def compare(root: Path, selection=None):
         raise ValueError("selection must be the name of a subdirectory of selections")
     output = Path("structures") if selection is None else Path("selections") / selection
     summary = json.loads((root / output / "summary.json").read_text())
-    controls = json.loads((root / "controls/summary.json").read_text())
+    report = root / output / "controls.json"
+    if selection is None or not report.is_file():
+        report = root / "controls/summary.json"
+    controls = json.loads(report.read_text())
+    if "evaluation" not in summary:
+        raise ValueError("the selection needs an explicit --evaluate target before comparison")
     evaluation = summary["evaluation"]
     _check_match(summary, evaluation, controls)
     averages = evaluation["averages"]

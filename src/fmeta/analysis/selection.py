@@ -1,100 +1,21 @@
-"""Analysis-only choices for independent trajectories. No target is accepted here."""
+"""Mix independent trajectories and score the frozen selection."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from itertools import combinations
-from pathlib import Path
-
 import numpy as np
-from scipy.spatial.distance import cdist
 from scipy.special import softmax
-from scipy.stats import rankdata
-
-from .representatives import medoids
 
 
-@dataclass(frozen=True)
-class Selection:
-    window: str = "auto"
-    estimator: str = "tp"
-    mixing: str = "equal"
-    shortlist: str = "wt"
-    selector: str = "wt"
-
-    def validate(self, config):
-        if not config.ensemble:
-            raise ValueError("selection options require an ensemble")
-        for field, choices in (("window", ("auto", "full", "second_half")), ("estimator", ("tp", "mbar")),
-                               ("mixing", ("equal", "ess")), ("shortlist", ("wt", "opening")),
-                               ("selector", ("wt", "crosswt"))):
-            if getattr(self, field) not in choices:
-                raise ValueError(f"invalid {field}: choose from {choices}")
-        if self.shortlist == "opening" and (config.task != "holo-to-apo"
-                                            or config.ensemble.pocket_cv != "contacts-water"
-                                            or config.ensemble.candidates != 10):
-            raise ValueError("opening requires holo-to-apo with contacts-water and 10 candidates")
-        if self.selector == "crosswt" and config.ensemble.candidates > 10:
-            raise ValueError("exact crossWT comparison supports up to 10 candidates")
-
-    @property
-    def experimental(self):
-        return self != Selection()
-
-    @property
-    def output(self):
-        if not self.experimental:
-            return Path("structures")
-        name = "-".join((self.window, self.estimator, self.mixing, self.shortlist, self.selector))
-        return Path("selections") / name
-
-
-def weights(logs, ids, mixing):
-    """Mix conditional per-replica distributions. A missing window has no weight vector."""
+def weights(logs, ids):
+    """Mix conditional per-replica distributions equally. A missing window has no weight vector."""
     valid = np.isfinite(logs)
     if not valid.any():
         return None
     w = np.zeros(len(logs))
     for replica in np.unique(ids[valid]):
         keep = valid & (ids == replica)
-        local = softmax(logs[keep])
-        w[keep] = local if mixing == "equal" else local / (local @ local)
+        w[keep] = softmax(logs[keep])
     return w / w.sum()
-
-
-def opening_shortlist(x, w, ids, opening, contacts, hydration):
-    """Preserve five WT centres and seek recurring open shapes in the best quartile."""
-    support = np.flatnonzero(w)
-    if len(support) < 10:
-        raise ValueError("opening needs at least 10 positive-weight frames")
-    chosen = medoids(x, w, 5).tolist()
-    ranks = sum(rankdata(v[support]) for v in (opening, -contacts, hydration))
-    top = support[np.argsort(-ranks, kind="stable")[:(len(ranks) + 3) // 4]]
-    # Visit trajectories in order of their best eligible frame, avoiding a slot for a duplicate.
-    for trajectory in dict.fromkeys(ids[top]):
-        pool = top[(ids[top] == trajectory) & ~np.isin(top, chosen)]
-        if pool.size:
-            chosen.append(int(pool[medoids(x[pool], w[pool], 1)[0]]))
-        if len(chosen) == 10:
-            break
-    if len(chosen) < 10:
-        chosen.extend(int(i) for i in medoids(x, w, 10) if i not in chosen)
-    return np.asarray(chosen[:10])
-
-
-def cross_selection(x, w, ids, candidates, passed):
-    """Exact five-member coverage by representatives from other independent trajectories."""
-    eligible = np.flatnonzero(passed)
-    if len(eligible) < 5 or np.unique(ids[candidates[eligible]]).size < 2:
-        return None
-    distance = cdist(x, x[candidates])
-    loss = np.where(ids[:, None] == ids[candidates], distance.max() + 0.1, distance)
-    subset = min(combinations(eligible, 5), key=lambda s: w @ loss[:, s].min(axis=1))
-    chosen = candidates[list(subset)]
-    labels = distance[:, subset].argmin(axis=1)
-    labels[chosen] = np.arange(5)
-    mass = np.bincount(labels, w, minlength=5)
-    return chosen[np.argsort(-mass, kind="stable")]
 
 
 def stage_scores(scores, eligible, window, candidates, passed, chosen):

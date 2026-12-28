@@ -560,10 +560,10 @@ def format_summary(summary: dict) -> str:
     return "\n".join(lines)
 
 
-def run_all(config: Config, workdir, *, controls=False, selection=None) -> dict:
+def run_all(config: Config, workdir, *, controls=False) -> dict:
     if config.ensemble:
         from .generation import generate
-        return generate(config, workdir, controls=controls, selection=selection)
+        return generate(config, workdir, controls=controls)
     if (Path(workdir) / "starts").exists():
         raise ValueError("an ensemble already exists here, use its original command or choose a new directory")
     # In the binding pipeline, prepare_stage would overwrite even a previous configuration.

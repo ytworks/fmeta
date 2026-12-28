@@ -4,9 +4,10 @@ import itertools
 
 import numpy as np
 import pytest
+from experimental_weights import cross_selection, opening_shortlist, weights
 from scipy.spatial.distance import cdist
 
-from fmeta.analysis.selection import cross_selection, opening_shortlist, stage_scores, weights
+from fmeta.analysis.selection import stage_scores
 
 
 def test_sparse_late_window_has_separate_normalizations():

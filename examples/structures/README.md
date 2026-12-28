@@ -17,7 +17,10 @@ selecting five structures on RbsB, human GMPK and LAO. The primary references
 are the original experimental coordinates in each direction.
 
 See the [current comparison procedure](../../docs/plans/2026-12-28-apo-holo-corrections.md)
-for product commands and matched controls. The [trypsin replay](trypsin-audit.md),
+for product commands and matched controls. Use [selection_experiment.py](selection_experiment.py)
+on a complete work directory to vary the analysis window, estimator or
+selector. It writes to `selections/` and needs an explicit `--evaluate`
+to score a held-out target. The [trypsin replay](trypsin-audit.md),
 [window comparison](window-audit.md) and [pose audit](pose-audit.md)
 use archived data from the earlier implementation.
 

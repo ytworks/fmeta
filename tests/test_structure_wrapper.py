@@ -84,13 +84,19 @@ def test_existing_model_cache_runs_offline_without_fetch(wrapper, tmp_path, expl
 @pytest.mark.parametrize("command", [
     ("holo-to-apo", "task.yaml"), ("-vv", "--ver", "holo-to-apo", "task.yaml"),
     ("apo-to-holo", "--help"), ("apo-to-holo", "--hel"),
-    ("apo-to-holo", "--reselect", "-o", "runs/existing"),
 ])
 def test_reverse_and_help_run_without_the_boltz_environment(wrapper, command):
     (run,) = wrapper("fmeta", "--verbose", *command)
     assert run[run.index("--network") + 1] == "none"
     assert "fmeta:dev" in run
     assert not any(":/opt/boltz-cache" in mount for mount in _mounts(run))
+
+
+@pytest.mark.parametrize("flag", ["--reselect", "--estimator=mbar"])
+def test_retired_experiment_does_not_download_predictions(wrapper, tmp_path, flag):
+    with pytest.raises(subprocess.CalledProcessError):
+        wrapper("fmeta", "apo-to-holo", flag, "-o", "runs/existing")
+    assert not (tmp_path / "calls").exists()
 
 
 def test_help_like_text_in_a_filename_does_not_disable_inference(wrapper):

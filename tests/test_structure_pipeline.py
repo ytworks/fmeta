@@ -7,6 +7,7 @@ import numpy as np
 import openmm.app as app
 import openmm.unit as unit
 import pytest
+import selection_experiment
 import yaml
 from fixtures import BENZENE_XML, write_membrane_inputs
 
@@ -207,7 +208,8 @@ def test_directional_ensemble_challenges_and_replays(inputs, tmp_path, monkeypat
     monkeypatch.setattr("fmeta.ensemble.simulate", no_launch)
     cli(["-v", "export", str(work)])
     assert doc == json.loads((output / "summary.json").read_text())
-    cli(["-v", "export", str(work), "--window", "second_half"])
+    assert "comparison" not in doc and "options" not in doc
+    selection_experiment.main([str(work), "--window", "second_half"])
     alternate = work / "selections/second_half-tp-equal-wt-wt/summary.json"
     assert json.loads(alternate.read_text())["structures"] == doc["structures"]
     assert doc == json.loads((output / "summary.json").read_text())
@@ -216,8 +218,9 @@ def test_directional_ensemble_challenges_and_replays(inputs, tmp_path, monkeypat
         assert doc == json.loads((output / "summary.json").read_text())
         monkeypatch.setattr("fmeta.generation._prepare", no_launch)
         monkeypatch.setattr("fmeta.generation._production", no_launch)
-        cli(["-v", task, "--reselect", "-o", str(work), "--window", "second_half"])
+        selection_experiment.main([str(work), "--reselect", "--window", "second_half"])
         assert json.loads(alternate.read_text())["structures"] == doc["structures"]
+        assert "evaluation" not in json.loads(alternate.read_text())
         if forward:
             assert len(calls) == 1
         with pytest.raises(ValueError, match="ensemble already exists"):
@@ -225,6 +228,10 @@ def test_directional_ensemble_challenges_and_replays(inputs, tmp_path, monkeypat
         config = yaml.safe_load((work / "config.yaml").read_text())
         config["evaluation"] = str(tmp_path / "missing.pdb")
         (work / "config.yaml").write_text(yaml.safe_dump(config))
+        replayed = selection_experiment.main([str(work), "--reselect"])
+        assert "evaluation" not in replayed
+        assert replayed["structures"] == doc["structures"]
+        assert doc == json.loads((output / "summary.json").read_text())
         with pytest.raises((OSError, ValueError)):
             cli(["-v", "export", str(work)])
         assert "evaluation" not in json.loads((output / "summary.json").read_text())

@@ -107,6 +107,15 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 
 ## Change Log
 
+### 2026-12-28 — [amendment] Separate selection experiments from the product
+- What: Keep automatic TP, equal trajectory shares and WT representatives in fmeta.
+  Move alternative windows, MBAR, ESS, opening, crossWT and re-selection to examples.
+  Solve only the chosen MBAR window with the production spline. Resolve devices per call
+  and require an explicit target for each experiment. Two CUDA tests cover missing repeats.
+- Why: Unverified methods need a separate publication directory. Unused windows, the
+  original device schedule and obsolete target files must not block a comparison.
+- Refs: #11 findings 2–3, FM-D19, examples/structures/selection_experiment.py.
+
 ### 2026-12-28 — [amendment] Select a complete noncovalent ligand
 - What: Accept detached amino acids and connected peptides. Explicitly selected Holo
   evaluation residues share one template and are excluded from the protein fit.

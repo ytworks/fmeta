@@ -35,6 +35,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["examples/structures"]
 markers = [
     "slow: long-running tests (membrane building, multi-seed convergence)",
     "gpu: requires a CUDA or OpenCL device",

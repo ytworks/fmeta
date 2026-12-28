@@ -78,46 +78,10 @@ def _history(directory, run, settings, n_hills, n_frames):
     return hills, at, dep[at, 3]
 
 
-def _sliced(grid, settings, hills, at, mask, start_ps, end_ps):
-    """Fit MBAR separately within each window on its in-grid snapshots, before bound-state filtering."""
-    from . import MAX_SLICES, SLICE_PS
-    from .fes import sliced_log_weights
+def _replay(directory, n_frames, *, tp=None, coverage=None):
+    """Validate all deposits and the checkpoint, optionally sampling TP log weights during replay.
 
-    result = np.full(len(at), -np.inf)
-    if not mask.any():
-        return result
-    count = min(MAX_SLICES, max(1, math.ceil((end_ps - start_ps) / SLICE_PS)))
-    edges = np.linspace(start_ps, end_ps, count + 1)
-    times, s, rho = hills[at[mask], :3].T
-    indices = np.clip(np.searchsorted(edges, times, side="left") - 1, 0, count - 1)
-    occupied, counts = np.unique(indices, return_counts=True)
-    midpoints = (edges[occupied] + edges[occupied + 1]) / 2
-    work = grid.empty_copy()
-    reduced = []
-    first = 0
-    # Each midpoint includes *all* earlier deposits, even those outside the analysis window.
-    for stop in np.searchsorted(hills[:, 0], midpoints, side="left"):
-        work.add_hills(hills[first:stop, 1], hills[first:stop, 2], hills[first:stop, 5])
-        reduced.append(work.interpolate(s, rho) / settings.kT)
-        first = stop
-    try:
-        result[mask] = sliced_log_weights(np.asarray(reduced), counts)
-    except ArithmeticError as error:
-        raise ValueError(f"MBAR failed for ({start_ps}, {end_ps}] ps: {error}") from error
-    if not np.isfinite(result[mask]).all():
-        raise ValueError("nonfinite MBAR weights")
-    return result
-
-
-def log_weights(directory: Path, n_frames: int, *, coverage: dict | None = None,
-                estimator="tp", split=False) -> np.ndarray:
-    """Return (V(t)-c(t))/RT, one value per DCD frame of a single WT replica.
-
-    This corrects the metadynamics bias only. The caller chooses the time window
-    and conditional ensemble (e.g. bound with zero wall energy), then normalizes.
-    The estimator assumes a slowly varying bias and sufficient CV coverage.
-    Excursions beyond the grid have log weight -inf. With split=True return
-    columns for the full, first and second half, fitting each MBAR window separately.
+    Return the grid, settings, hill records, indices of frame records and in-grid frame mask.
     """
     directory = Path(directory)
     run = load_run_metadata(directory)
@@ -142,33 +106,36 @@ def log_weights(directory: Path, n_frames: int, *, coverage: dict | None = None,
             or (grid.sigma_s, grid.sigma_rho) != (settings.sigma_s, settings.sigma_rho)):
         raise ValueError(f"{directory}: inconsistent checkpoint or bias grid")
     hills, at, bias = _history(directory, run, settings, n_hills, n_frames)
-    result = np.zeros(n_frames)
     start = 0
-    for i, stop in enumerate(at if estimator == "tp" else ()):
+    for i, stop in enumerate(at if tp is not None else ()):
         # The contemporaneous hill has not acted on these coordinates yet.
         grid.add_hills(hills[start:stop, 1], hills[start:stop, 2], hills[start:stop, 5])
-        result[i] = _log_weight(grid.values, bias[i], settings)
+        tp[i] = _log_weight(grid.values, bias[i], settings)
         start = stop
     # The checkpoint includes that last hill and possibly further unsaved steps.
     grid.add_hills(hills[start:, 1], hills[start:, 2], hills[start:, 5])
     error = np.max(np.abs(saved - grid.values))
-    if not np.isfinite(result).all() or not error <= 1e-6 * max(1.0, np.abs(saved).max()):
+    if (tp is not None and not np.isfinite(tp).all()) or not error <= 1e-6 * max(1.0, np.abs(saved).max()):
         raise ValueError(f"{directory}: invalid weights or HILLS replay differs from checkpoint")
     s, rho = hills[:, 1], hills[:, 2]
     outside = (s < grid.s_min) | (s > grid.s_max) | (rho < 0) | (rho > grid.rho_max)
     if coverage is not None:
         coverage.update(outside_grid_hills=int(outside.sum()), outside_grid_frames=int(outside[at].sum()))
-    if estimator not in ("tp", "mbar"):
-        raise ValueError("expected tp or mbar estimator")
-    end = hills[at[-1], 0]
-    half = hills[at[n_frames // 2 - 1], 0] if n_frames > 1 else 0.
-    windows = [(0., end), (0., half), (half, end)]
-    columns = []
-    for lo, hi in (windows if split else windows[:1]):
-        mask = ~outside[at] & (hills[at, 0] > lo) & (hills[at, 0] <= hi)
-        columns.append(_sliced(grid, settings, hills, at, mask, lo, hi) if estimator == "mbar"
-                       else np.where(mask, result, -np.inf))
-    return np.column_stack(columns) if split else columns[0]
+    return grid, settings, hills, at, ~outside[at]
+
+
+def log_weights(directory: Path, n_frames: int, *, coverage: dict | None = None) -> np.ndarray:
+    """Return (V(t)-c(t))/RT, one value per DCD frame of a single WT replica.
+
+    This corrects the metadynamics bias only. The caller chooses the time window
+    and conditional ensemble (e.g. bound with zero wall energy), then normalizes.
+    The estimator assumes a slowly varying bias and sufficient CV coverage.
+    Excursions beyond the grid have log weight -inf.
+    """
+    result = np.empty(n_frames)
+    _, _, _, _, in_grid = _replay(directory, n_frames, tp=result, coverage=coverage)
+    result[~in_grid] = -np.inf
+    return result
 
 
 def _observations(x, w):

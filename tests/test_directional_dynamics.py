@@ -137,6 +137,20 @@ def test_production_recovers_shifted_equilibration_and_dcd(tmp_path, monkeypatch
         np.testing.assert_allclose(whole, original, atol=1e-6)
 
 
+def test_experiment_overrides_device_plan_without_changing_saved_config():
+    from types import SimpleNamespace
+
+    from selection_experiment import _devices
+
+    config, _ = _interface("contacts-water")
+    config.run.mode, config.run.gpus, config.run.per_gpu = "parallel", [1, 2], 2
+    args = SimpleNamespace(mode="sequential", gpus=None, per_gpu=None)
+    assert _devices(config.run, args) == [1]
+    args.mode, args.per_gpu = "parallel", 3
+    assert _devices(config.run, args) == [1, 2] * 3
+    assert config.run.gpus == [1, 2] and config.run.per_gpu == 2
+
+
 def test_binding_pipeline_rejects_backend_change_before_overwriting_configuration(tmp_path):
     replica = tmp_path / "rep0"
     replica.mkdir()
@@ -147,15 +161,26 @@ def test_binding_pipeline_rejects_backend_change_before_overwriting_configuratio
     assert not (tmp_path / "config.yaml").exists()
 
 
-def test_reselect_uses_completed_trajectories_and_only_missing_checks(tmp_path, monkeypatch):
+@pytest.mark.parametrize("backend", [None, pytest.param("openmm", marks=pytest.mark.gpu),
+                                     pytest.param("cupotential", marks=pytest.mark.gpu)])
+def test_reselect_uses_completed_trajectories_and_only_missing_checks(tmp_path, backend):
     """Reuse one two-chain trajectory set under a different window, estimator and shortlist."""
-    from fmeta import ensemble
-    from fmeta.cli import main
+    from selection_experiment import main
+
     from fmeta.config import EnsembleSettings
+    from fmeta.engine.platform import visible_gpus
     from fmeta.funnel.validate import FunnelReport
+    from fmeta.scheduler import read_schedule, verify_schedule
     from fmeta.system.structure import _spec
 
-    config, prepared = _interface("contacts-water")
+    config, prepared = _interface("contacts-water", pme=bool(backend))
+    config.run.mode = "sequential"
+    if backend:
+        if len(visible_gpus() or []) < 2 or select_platform("auto")[0].getName() != "CUDA":
+            pytest.skip("needs two CUDA devices")
+        if backend == "cupotential" and (reason := unavailable("CUDA", "mixed")):
+            pytest.skip(reason)
+        config.run.platform, config.run.backend = "CUDA", backend
     config.input.complex, config.input.ligand_resname = "unused.pdb", "LIG"
     config.run.replicas, config.run.length_ns = 2, .000024
     config.ensemble = EnsembleSettings(pilot_ps=.008, validation_ps=.004, adapt_bias=False)
@@ -173,11 +198,13 @@ def test_reselect_uses_completed_trajectories_and_only_missing_checks(tmp_path, 
     workflow.equilibrate_stage(config, start)
     for replica in range(2):
         workflow.run_stage(config, start, replica)
-    checkpoint = start / "rep0/checkpoint.zip"
-    initial = checkpoint.read_bytes()
+    config.evaluation = str(tmp_path / "unavailable.pdb")
+    config.save(tmp_path / "config.yaml")
+    protected = [tmp_path / "config.yaml", *(start / f"rep{i}/checkpoint.zip" for i in range(2))]
+    initial = [p.read_bytes() for p in protected]
     options = ["--window", "full", "--estimator", "mbar", "--shortlist", "opening", "--mixing", "ess"]
-    export = ["-v", "export", str(tmp_path), *options]
-    reselect = ["-v", config.task, "--reselect", "-o", str(tmp_path), *options]
+    export = [str(tmp_path), *options]
+    reselect = [*export, "--reselect", "--gpus", "0,1"]
     with pytest.raises(ValueError, match="validation incomplete"):
         main(export)
     main(reselect)
@@ -186,18 +213,19 @@ def test_reselect_uses_completed_trajectories_and_only_missing_checks(tmp_path, 
     assert result["n_frames"] == 24 and len(result["validation"]) == 10
     assert result["comparison"]["crosswt"]
     missing = tmp_path / result["validation"][0]["path"] / "repeat_1.json"
+    assert "evaluation" not in result
     missing.unlink()
-    launched = []
-    simulate = ensemble.simulate
-
-    def count(*args):
-        launched.append(args[5])
-        yield from simulate(*args)
-
-    monkeypatch.setattr(ensemble, "simulate", count)
-    main(reselect)
-    main(export)
-    assert launched == [result["validation"][0]["repeats"][1]["seed"]]
-    assert result == json.loads(path.read_text())
+    intact = {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in tmp_path.glob("validation/*/repeat_*.json")}
+    assert len(intact) == 19
+    updated = main([*reselect, "--mode", "parallel", "--per-gpu", "1"])
+    assert updated == main(export)
+    assert missing.is_file() and json.loads(missing.read_text())["source"]["seed"] == (
+        result["validation"][0]["repeats"][1]["seed"])
+    assert all((p.stat().st_mtime_ns, p.read_bytes()) == before for p, before in intact.items())
+    first, recovery = read_schedule(tmp_path / "schedule.jsonl")
+    assert not verify_schedule(first) and not verify_schedule(recovery)
+    assert len(first[0]["jobs"]) == 10 and len(recovery[0]["jobs"]) == 1
+    assert {e["devices"][0] for e in first if e["event"] == "start"} == {0, 1}
+    assert updated["backend"] == (backend or "openmm")
     assert not (tmp_path / "structures").exists()
-    assert checkpoint.read_bytes() == initial
+    assert [p.read_bytes() for p in protected] == initial

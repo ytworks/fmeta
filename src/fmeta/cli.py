@@ -36,8 +36,6 @@ def _first_device(config: Config, device=None):
 def _config_from_args(args) -> Config:
     if args.command in ("apo-to-holo", "holo-to-apo"):
         path = Path(args.config) if args.config else None
-        if args.reselect and path is None:
-            path = Path(args.out) / "config.yaml"
         data = (yaml.safe_load(path.read_text()) or {}) if path else {}
         if not isinstance(data, dict) or data.get("task", args.command) != args.command:
             raise ValueError(f"expected a {args.command} configuration")
@@ -63,8 +61,8 @@ def _config_from_args(args) -> Config:
         if missing:
             raise ValueError(f"{args.command} requires input fields: {', '.join(missing)}")
         config = Config.from_dict(data, path.parent if path else Path.cwd())
-        if (args.controls or args.reselect) and not config.ensemble:
-            raise ValueError("--controls and --reselect require ensemble sampling")
+        if args.controls and not config.ensemble:
+            raise ValueError("--controls requires ensemble sampling")
     elif args.config:
         config = Config.load(args.config)
         if args.command == "binding" and config.task != "binding":
@@ -141,21 +139,10 @@ def _add_setup_options(parser, direction=None) -> None:
     parser.add_argument("--platform", help="OpenMM platform (default: auto)")
 
 
-def _selection_options(parser):
-    parser.add_argument("--window", choices=("auto", "full", "second_half"), default="auto",
-                        help="auto prefers the second half and permits fallback to the full run")
-    parser.add_argument("--estimator", choices=("tp", "mbar"), default="tp")
-    parser.add_argument("--mixing", choices=("equal", "ess"), default="equal")
-    parser.add_argument("--shortlist", choices=("wt", "opening"), default="wt")
-    parser.add_argument("--selector", choices=("wt", "crosswt"), default="wt")
+def _evaluation_options(parser):
     parser.add_argument("--evaluate", metavar="PDB", help="compare against a held-out target after selection")
     parser.add_argument("--evaluate-ligand", action="append", metavar="NAME:CHAIN:RESID[:ICODE]",
                         help="ligand in the held-out Holo complex (repeat for one connected group)")
-
-
-def _selection(args):
-    from .analysis.selection import Selection
-    return Selection(args.window, args.estimator, args.mixing, args.shortlist, args.selector)
 
 
 def cmd_init(args) -> None:
@@ -255,13 +242,11 @@ def _show_structures(result, workdir):
 def cmd_export(args) -> None:
     from .generation import replay
     from .structures import export_structures
-    options = _selection(args)
     if (Path(args.workdir) / "starts").is_dir():
-        result = replay(args.workdir, selection=options, evaluation=args.evaluate,
-                        ligand_selector=args.evaluate_ligand)
+        result = replay(args.workdir, evaluation=args.evaluate, ligand_selector=args.evaluate_ligand)
     else:
-        if options.experimental or args.evaluate or args.evaluate_ligand:
-            raise ValueError("selection options and evaluation require an ensemble")
+        if args.evaluate or args.evaluate_ligand:
+            raise ValueError("evaluation requires an ensemble")
         result = export_structures(args.workdir)
     _show_structures(result, args.workdir)
 
@@ -272,16 +257,7 @@ def cmd_pipeline(args) -> None:
     kwargs = {}
     if getattr(args, "controls", None):
         kwargs["controls"] = args.controls
-    if config.task != "binding":
-        options = _selection(args)
-        if options.experimental:
-            options.validate(config)
-            kwargs["selection"] = options
-    if getattr(args, "reselect", False):
-        from .generation import reselect
-        result = reselect(config, args.out, **kwargs)
-    else:
-        result = run_all(config, args.out, **kwargs)
+    result = run_all(config, args.out, **kwargs)
     if config.task == "binding":
         print(format_summary(result))
     else:
@@ -513,16 +489,14 @@ def main(argv=None) -> None:
 
     sub = commands.add_parser("export", help="export five selected protein structures aligned to the input")
     sub.add_argument("workdir")
-    _selection_options(sub)
+    _evaluation_options(sub)
     sub.set_defaults(func=cmd_export)
 
     for task, description in (("apo-to-holo", "predict a complex with offline Boltz-2 and sample bound structures"),
                               ("holo-to-apo", "remove the selected ligand and sample the pocket")):
         sub = commands.add_parser(task, help=description)
         _add_setup_options(sub, task)
-        _selection_options(sub)
-        sub.add_argument("--reselect", action="store_true",
-                         help="use completed trajectories and run only missing stability checks or MD controls")
+        _evaluation_options(sub)
         sub.add_argument("--backend", choices=BACKENDS, help="override run.backend")
         sub.add_argument("--controls", choices=("md", "metals"), help="add matched ordinary MD or a metal comparison")
         sub.set_defaults(func=cmd_pipeline, ligand_xml=None)

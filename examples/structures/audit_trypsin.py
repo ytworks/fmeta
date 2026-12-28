@@ -14,8 +14,12 @@ from scipy.spatial.distance import cdist
 
 from fmeta.analysis.conformations import stable_selection
 from fmeta.analysis.representatives import medoids
-from fmeta.analysis.selection import cross_selection, weights
 from fmeta.system.alignment import ca_chains, superposition
+
+if __package__:
+    from .experimental_weights import cross_selection, weights
+else:
+    from experimental_weights import cross_selection, weights
 
 SHA256 = "ab4369486209fb9734f1430ccf6e1c1aa6e429d53cf19e16cb6ee7d495c2a4ab"
 BASE = "runs/structures/9e1e31f"

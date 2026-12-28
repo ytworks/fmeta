@@ -71,14 +71,11 @@ scripts/in_docker.sh --gpus 0 fmeta holo-to-apo \
 - `ca_improvement_nm` と `pocket_ca_improvement_nm` は「入力と実験構造の RMSD − 候補と実験構造の RMSD」です。正なら実験構造に近づき、負なら遠ざかりました。入力の RMSD が 0.01 nm 未満の場合は相対改善率を表示しません。1 nm は 10 Å です。
 - `--controls md` は同じ長さの通常 MD を追加し、両手法の軌跡平均を `controls/summary.json` に記録します。`--controls metals` はさらに対象金属の保持・除去の両条件を実行し、`controls/metals.json` にまとめます。本計算の総時間は既定の500 ns に対して、それぞれ計1,000 ns、2,000 ns です。どちらも任意です。
 
-実験リガンドは `--evaluate-ligand BEN:A:1` のように指定できます。全体の Cα で重ねた後、リガンドを動かさずに対称性を考慮した重原子 RMSD、2 Å 以内の件数、接触残基の再現率を測ります。逆方向の `evaluation.stages` には保存した全フレームから最終5件までの段階別誤差と、合格候補から5件を無作為抽出した場合の期待値が入ります。
+実験リガンドは `--evaluate-ligand BEN:A:1` のように指定できます。複数残基で一つのリガンドを構成する場合は、残基ごとにこのオプションを繰り返します。全体の Cα で重ねた後、リガンドを動かさずに対称性を考慮した重原子 RMSD、2 Å 以内の件数、接触残基の再現率を測ります。逆方向の `evaluation.stages` には保存した全フレームから最終5件までの段階別誤差と、合格候補から5件を無作為抽出した場合の期待値が入ります。
 
-```bash
-scripts/in_docker.sh --gpus 0,1 fmeta holo-to-apo -o runs/reverse --reselect --gpus all --window full
-scripts/in_docker.sh --offline fmeta export runs/reverse --window full --selector crosswt
-```
+通常の選出は後半の適格フレームを優先し、各軌跡に等しい重みを与えて、安定性を確認した代表構造を選びます。再出力には `fmeta export WORKDIR` を使います。
 
-`--reselect` は本計算済みの軌道を読み、不足している安定性検査を実行します。`export` は検査記録が不足すると停止します。明示した期間や手法の結果は `selections/` 以下に保存します。[比較手順と採用条件](docs/plans/2026-12-28-apo-holo-corrections.md)を参照してください。
+期間や重み付けを変える比較は[検証スクリプト](examples/structures/selection_experiment.py)で行います。結果は `selections/` 以下に保存され、通常の `structures/` は保持されます。[比較手順と採用条件](docs/plans/2026-12-28-apo-holo-corrections.md)を参照してください。
 
 ### 過去のGPU検証結果（9e1e31f）
 

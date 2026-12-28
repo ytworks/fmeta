@@ -11,7 +11,12 @@ import numpy as np
 
 from fmeta.analysis.conformations import stable_selection
 from fmeta.analysis.representatives import diagnostics, medoids
-from fmeta.analysis.selection import cross_selection, stage_scores, weights
+from fmeta.analysis.selection import stage_scores
+
+if __package__:
+    from .experimental_weights import cross_selection, weights
+else:
+    from experimental_weights import cross_selection, weights
 
 
 def _read(archive, name, digest):

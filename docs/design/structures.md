@@ -236,18 +236,23 @@ remains sensitive to the size of low-bias regions at finite times. It does
 not establish a stationary density there. Do not add an extra wall factor
 to a free-energy estimate that already samples the restrained system.
 
-As a sensitivity check, fit sliced MBAR on in-grid frames separately within
-each trajectory and time window. Use occupied slices from a uniform partition
-of about 250 ps, capped at 300, and evaluate their midpoint biases including
-all earlier deposits. This avoids integrating unvisited grid volume. It still
-assumes overlap and a slowly varying bias. Condition on the same wall, pocket
+The [offline comparison script](../../examples/structures/selection_experiment.py)
+owns the experimental estimators, shortlists and selectors. The product
+always uses TP with equal trajectory contributions and WT medoids.
+Resolve the window from eligible frames before fitting MBAR. Fit each
+trajectory only in the requested window, using all its in-grid snapshots.
+Use occupied slices from a uniform partition of about 250 ps, capped at 300.
+Evaluate midpoint biases with the engine's natural bicubic spline and all
+earlier deposits, including those before the window. Fail on non-convergence
+in the requested window. Report full and split diagnostics using TP.
+MBAR assumes overlap and a slowly varying bias. Condition on the same wall, pocket
 and contact criteria, then normalise. In the ESS arm mix each contributing
 trajectory in proportion to `1 / sum(p_i²)` for its conditional frame weights.
 This limits the effect of a singleton when other replicas have support, but
 can concentrate mass in one trajectory. Report the actual shares. Neither
 ESS nor relative model populations are corrected for time correlation.
 
-#### Selection and scoring
+#### Experimental selection and scoring
 
 The experimental reverse opening shortlist keeps five WT medoids. Split
 the input-matched protein Cα atoms at the mean along their first principal axis.

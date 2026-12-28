@@ -7,8 +7,8 @@ import json
 import logging
 import zipfile
 from collections import defaultdict
-from contextlib import ExitStack
-from dataclasses import asdict, dataclass, replace
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -17,7 +17,7 @@ import numpy as np
 from .analysis.conformations import Features, assemble_chains, common_site, stable_selection
 from .analysis.poses import local_ligand
 from .analysis.representatives import diagnostics, log_weights, medoids
-from .analysis.selection import Selection, cross_selection, opening_shortlist, stage_scores, weights
+from .analysis.selection import stage_scores, weights
 from .analysis.structure_accuracy import evaluate
 from .config import Config
 from .engine.pilot import calibrated
@@ -42,24 +42,15 @@ class Frame:
     count: int
     sample: Sample
     contacts: float | None
-    opening: float = 0.
 
 
-def _pool(starts, systems, features, options, selection, saved_ca):
+def _pool(starts, systems, features, options, saved_ca):
     frames, vectors, logs, counts = [], [], [], []
     backends = set()
     for start, (work, p, feature) in enumerate(zip(starts, systems, features, strict=True)):
         config = Config.load(work / "config.yaml")
         ca = [atom.index for atom in p.topology.atoms()
               if atom.name == "CA" and atom.residue.name.upper() in AMINO_CODES]
-        if selection.shortlist == "opening":
-            # Fixed lobes use the whole input-matched protein. Contacts and hydration describe the local site.
-            initial = p.positions[feature.fit]
-            centred = initial - initial.mean(0)
-            axis = np.linalg.svd(centred, full_matrices=False)[2][0]
-            left = (centred @ axis) < 0
-            if not left.any() or left.all():
-                raise ValueError("an opening measurement needs two distinct opposing groups")
         bias = calibrated(work, config, p.meta, (work / "equil/state.xml").read_bytes())
         for directory, (replica, _) in _directories(work, config).items():
             run = load_run_metadata(directory)
@@ -76,24 +67,20 @@ def _pool(starts, systems, features, options, selection, saved_ca):
             if checkpoint["n_hills"] != round(config.run.length_ns * 1000 / interval):
                 raise ValueError(f"{directory}: production length differs from the ensemble plan")
             coverage = {}
-            logw = log_weights(directory, count, coverage=coverage, estimator=selection.estimator, split=True)
+            logw = log_weights(directory, count, coverage=coverage)
             before = len(frames)
             for sample, xyz, box in _samples(directory, run, p.selection, p.meta,
                                               np.arange(p.meta["n_atoms"]), p.funnel, links=feature.links):
                 if saved_ca is not None:
                     saved_ca.append(xyz[ca])
-                if xyz is None or sample.wall_kj_mol != 0 or not np.isfinite(logw[sample.frame - 1, 0]):
+                if xyz is None or sample.wall_kj_mol != 0 or not np.isfinite(logw[sample.frame - 1]):
                     continue
                 contacts = feature.contacts_kept(xyz, box)
                 if contacts is not None and contacts < options.min_contact_fraction:
                     continue
                 logs.append(logw[sample.frame - 1])
                 vectors.append(feature.vector(xyz, box))
-                opening = 0.
-                if selection.shortlist == "opening":
-                    protein = xyz[feature.fit]
-                    opening = float(np.linalg.norm(protein[left].mean(0) - protein[~left].mean(0)))
-                frames.append(Frame(start, replica, len(counts), directory, count, sample, contacts, opening))
+                frames.append(Frame(start, replica, len(counts), directory, count, sample, contacts))
             counts.append(dict(start=start, replica=replica, total=count, eligible=len(frames) - before, **coverage))
     if len(frames) < N_STRUCTURES:
         raise ValueError(f"only {len(frames)} eligible frames after grid/wall/contact checks, need {N_STRUCTURES}")
@@ -152,7 +139,7 @@ def _challenge(root, p, config, feature, frame, xyz, box, device, *, replay=Fals
                 raise ValueError(f"validation identity changed at {path}")
         else:
             if replay:
-                raise ValueError(f"{path}: validation incomplete, rerun the directional command with these options")
+                raise ValueError(f"{path}: validation incomplete, run the missing stability checks first")
             observations = []
             for pos, lattice, backend in simulate(p, config, xyz, box, opts.validation_ps, seed, device):
                 observations.append(feature.drift(pos, lattice, xyz, box))
@@ -236,21 +223,6 @@ def _validate(root, config, systems, features, site, frames, candidates, devices
     return subsets, checks, proteins, poses
 
 
-def _rankings(x, w, ids, candidates, passed, frames, selection):
-    wt = stable_selection(x, w, candidates, passed)
-    cross = cross_selection(x, w, ids, candidates, passed) if len(candidates) <= 10 else None
-    if selection.selector == "crosswt" and cross is None:
-        raise ValueError("crossWT requires five passing candidates spanning at least two trajectories")
-
-    def picks(indices):
-        return [dict(trajectory=frames[i].trajectory, frame=frames[i].sample.frame,
-                     time_ps=frames[i].sample.time_ps) for i in indices]
-
-    comparison = dict(wt=picks(wt), crosswt=None if cross is None else picks(cross),
-                      overlap=None if cross is None else len(set(wt).intersection(cross)))
-    return (wt if selection.selector == "wt" else cross), comparison
-
-
 def _evaluate(config, starts, systems, destination, ranking, saved_ca, frames, counts, w, candidates, passed, chosen):
     result = evaluate(config.evaluation, starts, destination, ranking, ligand_selector=config.evaluation_ligand)
     result["evaluation_ligand"] = config.evaluation_ligand
@@ -263,12 +235,38 @@ def _evaluate(config, starts, systems, destination, ranking, saved_ca, frames, c
     return result
 
 
-def select(root, config, starts, devices, *, replay=False, selection=None):
-    """Export five protein PDBs. The optional target is first opened after the ranking is frozen."""
+@dataclass
+class Trajectories:
+    """Checked frames held under the production locks until publication."""
+
+    starts: list[Path]
+    systems: list
+    features: list
+    site: list
+    frames: list[Frame]
+    vectors: np.ndarray
+    logs: np.ndarray
+    counts: list[dict]
+    backend: str
+    saved_ca: list | None
+    ids: np.ndarray
+    late: np.ndarray
+
+    @property
+    def window(self):
+        return "second_half" if self.late.sum() >= N_STRUCTURES else "full"
+
+    def validate(self, root, config, candidates, devices, *, replay):
+        validation = replace(config, run=replace(config.run, backend=self.backend))
+        return _validate(root, validation, self.systems, self.features, self.site, self.frames,
+                         candidates, devices or [None], replay)
+
+
+@contextmanager
+def trajectories(config, starts):
+    """Share input validation and frame eligibility with offline analyses."""
     from .workflow import load_prepared
 
-    selection = selection or Selection()
-    selection.validate(config)
     with ExitStack() as stack:
         for start in starts:
             stack.enter_context(directory_lock(start))
@@ -278,103 +276,113 @@ def select(root, config, starts, devices, *, replay=False, selection=None):
         site = common_site(systems)
         features = [Features.build(p, site, workdir=path) for p, path in zip(systems, starts, strict=True)]
         saved_ca = [] if config.task == "holo-to-apo" and config.evaluation else None
-        frames, x, logs, counts, backend = _pool(starts, systems, features, config.ensemble, selection, saved_ca)
+        frames, x, logs, counts, backend = _pool(starts, systems, features, config.ensemble, saved_ca)
         ids = np.array([f.trajectory for f in frames])
         late = np.array([f.sample.frame > f.count // 2 for f in frames])
-        full, early_w, late_w = (weights(column, ids, selection.mixing) for column in logs.T)
-        warnings = []
-        if any(c["outside_grid_hills"] or c["outside_grid_frames"] for c in counts):
-            warnings.append("CVs left the bias grid. Outside frames were excluded. Inspect the per-replica counts.")
-        if len(np.unique(ids[late])) < len(counts):
-            warnings.append("At least one replica supplied no eligible late frames.")
-        window = selection.window
-        if window == "auto":
-            window = "second_half" if late.sum() >= N_STRUCTURES else "full"
-            if window == "full":
-                warnings.append("Insufficient late frames, used the full trajectory including early transients.")
-        w = late_w if window == "second_half" else full
+        yield Trajectories(starts, systems, features, site, frames, x, logs, counts, backend, saved_ca, ids, late)
+
+
+def select(root, config, starts, devices, *, replay=False):
+    """Publish the five WT representatives. Only the frozen ranking sees an evaluation target."""
+    with trajectories(config, starts) as pool:
+        window = pool.window
+        logs = np.where(pool.late, pool.logs, -np.inf) if window == "second_half" else pool.logs
+        w = weights(logs, pool.ids)
         if w is None or np.count_nonzero(w) < N_STRUCTURES:
             raise ValueError(f"fewer than five nonzero weights in {window}, extend sampling")
-        for j, item in enumerate(counts):
-            local = w[ids == j]
-            item.update(contribution=float(local.sum()), weighted_frames=int(np.count_nonzero(local)),
-                        ess=float(local.sum()**2 / (local @ local)) if local.any() else 0.)
-        if selection.shortlist == "opening":
-            candidates = opening_shortlist(x, w, ids, np.array([f.opening for f in frames]),
-                                           np.array([f.sample.cv1 for f in frames]),
-                                           np.array([f.sample.cv2 for f in frames]))
-        else:
-            candidates = medoids(x, w, min(config.ensemble.candidates, np.count_nonzero(w)))
-        validation = replace(config, run=replace(config.run, backend=backend))
-        subsets, checks, proteins, poses = _validate(root, validation, systems, features, site, frames, candidates,
-                                                      devices or [None], replay)
-        if selection.shortlist == "opening":
-            for i in candidates:
-                f = frames[i]
-                checks[i].update(opening_nm=f.opening, contacts=f.sample.cv1, water=f.sample.cv2)
-        passed = [checks[i]["passed"] for i in candidates]
-        chosen, comparison = _rankings(x, w, ids, candidates, passed, frames, selection)
-        if sum(passed) < N_STRUCTURES:
-            warnings.append("Fewer than five stable representatives. Flagged supplements are exploratory only.")
-        if config.ensemble.validation_repeats < 2:
-            warnings.append("Only one unbiased check was requested per candidate.")
-        status = diagnostics(x, full, chosen, ids, late, window_weights=(early_w, late_w))
-        selected = diagnostics(x, w, chosen, ids, late)
-        first10 = np.array([f.sample.time_ps <= 10000 for f in frames])
-        status["first_10ns_mass"] = float(full[first10].sum())
-        selected["first_10ns_mass"] = float(w[first10].sum())
-        for field in ("early_mass", "late_mass", "early_late_tv", "warnings"):
-            selected.pop(field)
-        warnings.extend(status["warnings"])
-        if selected["max_replica_tv"] > 0.25 or min(selected["replica_support"]) < 2:
-            warnings.append("Selected window has limited agreement between independent trajectories.")
-        if selected["ess"] < N_STRUCTURES:
-            warnings.append("Strong weight concentration in the selection window.")
-        with TemporaryDirectory(dir=root) as tmp:
-            stage = Path(tmp) / "structures"
-            stage.mkdir()
-            ranking, aligned = [], []
-            for rank, i in enumerate(chosen, 1):
-                f = frames[i]
-                p, atoms = systems[f.start], subsets[f.start]
-                key = (f.sample.potential_kj_mol, f.replica, 0, f.sample.step)
-                row, whole, rot, shift = _write_one(
-                    stage, subset_topology(p.topology, atoms, for_pdb=True),
-                    _indices(atoms, p.meta["fit_atoms"]), p.meta, (key, f.sample, *proteins[i]), rank)
-                if poses:
-                    # Apply the exact protein transform, including final chain reassembly, to its paired ligand.
-                    site_xyz = whole[_indices(atoms, p.meta["pocket_atoms"])]
-                    aligned.append(local_ligand(poses[i], site_xyz, proteins[i][1]) @ rot.T + shift)
-                row.update(start=f.start, trajectory=f.trajectory, contact_fraction=f.contacts,
-                           stability_passed=checks[i]["passed"], mass=selected["mass"][rank-1],
-                           replica_support=selected["replica_support"][rank-1])
-                ranking.append(row)
-            origins = []
-            for path, system in zip(starts, systems, strict=True):
-                pilot = json.loads((path / "equil/pilot.json").read_text())
-                origins.append(dict(path=str(path.relative_to(root)), structure_id=system.meta["structure_id"],
-                                    state_sha256=pilot["source"]["state_sha256"], source=system.report.info["source"],
-                                    pilot=pilot["bias"]))
-            summary = dict(task=config.task, selection=f"validated_{selection.selector}_medoids", window=window,
-                           options=asdict(selection), output=str(selection.output), comparison=comparison,
-                           reliability="exploratory" if warnings else "checks_passed",
-                           warnings=warnings, backend=backend, n_frames=sum(c["total"] for c in counts),
-                           n_eligible=len(x), replicas=counts, structures=ranking, diagnostics=status,
-                           selection_diagnostics=selected, validation=[checks[i] for i in candidates],
-                           starts=origins)
+        candidates = medoids(pool.vectors, w, min(config.ensemble.candidates, np.count_nonzero(w)))
+        validated = pool.validate(root, config, candidates, devices, replay=replay)
+        passed = [validated[1][i]["passed"] for i in candidates]
+        chosen = stable_selection(pool.vectors, w, candidates, passed)
+        return publish(root, config, pool, window, w, candidates, validated, chosen)
+
+
+def publish(root, config, pool, window, w, candidates, validated, chosen, *,
+            output=Path("structures"), selection="validated_wt_medoids", metadata=None):
+    """Write the selected structures and the corresponding diagnostics atomically."""
+    starts, systems, saved_ca = pool.starts, pool.systems, pool.saved_ca
+    frames, x, ids, late = pool.frames, pool.vectors, pool.ids, pool.late
+    counts, backend = pool.counts, pool.backend
+    subsets, checks, proteins, poses = validated
+    passed = [checks[i]["passed"] for i in candidates]
+    # Whole-run and split diagnostics always refer to TP with equal trajectory weights.
+    full = weights(pool.logs, ids)
+    early_w = weights(np.where(late, -np.inf, pool.logs), ids)
+    late_w = weights(np.where(late, pool.logs, -np.inf), ids)
+    warnings = []
+    if any(c["outside_grid_hills"] or c["outside_grid_frames"] for c in counts):
+        warnings.append("CVs left the bias grid. Outside frames were excluded. Inspect the per-replica counts.")
+    if len(np.unique(ids[late])) < len(counts):
+        warnings.append("At least one replica supplied no eligible late frames.")
+    if window == "full" and pool.window == "full":
+        warnings.append("Insufficient late frames, used the full trajectory including early transients.")
+    for j, item in enumerate(counts):
+        local = w[ids == j]
+        item.update(contribution=float(local.sum()), weighted_frames=int(np.count_nonzero(local)),
+                    ess=float(local.sum()**2 / (local @ local)) if local.any() else 0.)
+    if sum(passed) < N_STRUCTURES:
+        warnings.append("Fewer than five stable representatives. Flagged supplements are exploratory only.")
+    if config.ensemble.validation_repeats < 2:
+        warnings.append("Only one unbiased check was requested per candidate.")
+    status = diagnostics(x, full, chosen, ids, late, window_weights=(early_w, late_w))
+    selected = diagnostics(x, w, chosen, ids, late)
+    first10 = np.array([f.sample.time_ps <= 10000 for f in frames])
+    status["first_10ns_mass"] = float(full[first10].sum())
+    selected["first_10ns_mass"] = float(w[first10].sum())
+    for field in ("early_mass", "late_mass", "early_late_tv", "warnings"):
+        selected.pop(field)
+    warnings.extend(status["warnings"])
+    if selected["max_replica_tv"] > 0.25 or min(selected["replica_support"]) < 2:
+        warnings.append("Selected window has limited agreement between independent trajectories.")
+    if selected["ess"] < N_STRUCTURES:
+        warnings.append("Strong weight concentration in the selection window.")
+    with TemporaryDirectory(dir=root) as tmp:
+        stage = Path(tmp) / "structures"
+        stage.mkdir()
+        ranking, aligned = [], []
+        for rank, i in enumerate(chosen, 1):
+            f = frames[i]
+            p, atoms = systems[f.start], subsets[f.start]
+            key = (f.sample.potential_kj_mol, f.replica, 0, f.sample.step)
+            row, whole, rot, shift = _write_one(
+                stage, subset_topology(p.topology, atoms, for_pdb=True),
+                _indices(atoms, p.meta["fit_atoms"]), p.meta, (key, f.sample, *proteins[i]), rank)
             if poses:
-                from .analysis.structure_accuracy import publish_poses
-                summary["pose_diagnostics"] = publish_poses(starts, systems, stage, ranking, aligned)
-            _write_csv(stage, ranking)
-            destination = root / selection.output
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            (stage / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
-            _publish(stage, destination)
-            if config.evaluation:
-                # Keep all five predictions available even if the optional target is invalid.
-                summary["evaluation"] = _evaluate(config, starts, systems, destination, ranking, saved_ca, frames,
-                                                  counts, w, candidates, passed, chosen)
-                temp = Path(tmp) / "evaluated.json"
-                temp.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
-                temp.replace(destination / "summary.json")
+                # Apply the exact protein transform, including final chain reassembly, to its paired ligand.
+                site_xyz = whole[_indices(atoms, p.meta["pocket_atoms"])]
+                aligned.append(local_ligand(poses[i], site_xyz, proteins[i][1]) @ rot.T + shift)
+            row.update(start=f.start, trajectory=f.trajectory, contact_fraction=f.contacts,
+                       stability_passed=checks[i]["passed"], mass=selected["mass"][rank-1],
+                       replica_support=selected["replica_support"][rank-1])
+            ranking.append(row)
+        origins = []
+        for path, system in zip(starts, systems, strict=True):
+            pilot = json.loads((path / "equil/pilot.json").read_text())
+            origins.append(dict(path=str(path.relative_to(root)), structure_id=system.meta["structure_id"],
+                                state_sha256=pilot["source"]["state_sha256"], source=system.report.info["source"],
+                                pilot=pilot["bias"]))
+        summary = dict(task=config.task, selection=selection, window=window,
+                       output=str(output),
+                       reliability="exploratory" if warnings else "checks_passed",
+                       warnings=warnings, backend=backend, n_frames=sum(c["total"] for c in counts),
+                       n_eligible=len(x), replicas=counts, structures=ranking, diagnostics=status,
+                       selection_diagnostics=selected, validation=[checks[i] for i in candidates],
+                       starts=origins)
+        if metadata:
+            summary.update(metadata)
+        if poses:
+            from .analysis.structure_accuracy import publish_poses
+            summary["pose_diagnostics"] = publish_poses(starts, systems, stage, ranking, aligned)
+        _write_csv(stage, ranking)
+        destination = root / output
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        (stage / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
+        _publish(stage, destination)
+        if config.evaluation:
+            # Keep all five predictions available even if the optional target is invalid.
+            summary["evaluation"] = _evaluate(config, starts, systems, destination, ranking, saved_ca, frames,
+                                              counts, w, candidates, passed, chosen)
+            temp = Path(tmp) / "evaluated.json"
+            temp.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
+            temp.replace(destination / "summary.json")
     return summary

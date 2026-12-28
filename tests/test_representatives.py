@@ -1,15 +1,19 @@
 """Population reweighting and representative frames on known distributions."""
 
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from experimental_weights import _sliced, mbar_logs
+from scipy.interpolate import CubicSpline
 
 from fmeta.analysis.representatives import _log_weight, diagnostics, log_weights, medoids
 from fmeta.engine import BiasSettings, FunnelBias, MetadynamicsRun, RunSettings
 from fmeta.engine.adaptive_pocket import ContactsWaterCV
 from fmeta.engine.hills import read_colvar, read_hills
 from fmeta.engine.pocket import PocketBias
+from fmeta.engine.samples import read_samples
 from fmeta.testing.toy import make_simulation, make_toy
 
 
@@ -45,12 +49,17 @@ def _run_toy(path, **limits):
     return settings, bias.grid
 
 
+def _frames(path):
+    return [SimpleNamespace(directory=path, count=3, sample=row) for row in read_samples(path, 3)]
+
+
 def test_grid_coverage_distinguishes_deposits_from_saved_frames(tmp_path):
     _run_toy(tmp_path, s_min=1.25)
     coverage = {}
     # Clamped values still contribute to the replay, never to selection.
     assert np.isneginf(log_weights(tmp_path, 3, coverage=coverage)).all()
     assert coverage == dict(outside_grid_hills=7, outside_grid_frames=3)
+    assert np.isneginf(mbar_logs(_frames(tmp_path), "full")).all()
 
 
 def test_replay_uses_pre_hill_values_and_keeps_walls_separate(tmp_path):
@@ -143,23 +152,46 @@ def test_diagnostics_rebalance_time_windows_and_flag_missing_support():
     json.dumps(report, allow_nan=False)
 
 
+@pytest.mark.parametrize("window", ["full", "second_half"])
+def test_sliced_replay_does_not_require_other_windows(tmp_path, monkeypatch, window):
+    from fmeta.analysis import fes
+
+    _run_toy(tmp_path)
+    solve = fes.sliced_log_weights
+    size = 3 if window == "full" else 2
+
+    def only_requested(bias, counts):
+        if counts.sum() != size:
+            raise ArithmeticError("failed to converge")
+        return solve(bias, counts)
+
+    monkeypatch.setattr(fes, "sliced_log_weights", only_requested)
+    # The middle frame failed a contact filter. It still enters the in-grid fit.
+    eligible = _frames(tmp_path)[::2]
+    result = mbar_logs(eligible, window)
+    assert np.isfinite(result).tolist() == [window == "full", True]
+    other = "second_half" if window == "full" else "full"
+    with pytest.raises(ValueError, match=rf"{other}.*MBAR failed.*failed to converge"):
+        mbar_logs(eligible, other)
+
+
 def test_sliced_replay_respects_the_window_but_keeps_prior_hills(tmp_path):
     settings, grid = _run_toy(tmp_path)
     hills = read_hills(tmp_path / "HILLS")
-    result = log_weights(tmp_path, 3, estimator="mbar", split=True)
-    assert np.isneginf(result[0, 2]) and np.isneginf(result[1:, 1]).all()
     # On this short toy there is one slice per window. Its weights are
     # proportional to exp(V/RT) at the midpoint, up to a common offset.
-    for column, frames, n in ((0, [1, 3, 5], 2), (2, [3, 5], 3)):
+    for window, frames, n in (("full", [1, 3, 5], 2), ("second_half", [3, 5], 3)):
+        result = mbar_logs(_frames(tmp_path), window)
         work = grid.empty_copy()
         for j in range(n):
             work.add_hill(hills.s[j], hills.rho[j], hills.height[j])
-        expected = work.interpolate(hills.s[frames], hills.rho[frames]) / settings.kT
-        np.testing.assert_allclose(np.diff(result[-len(frames):, column]), np.diff(expected), atol=1e-10)
+        along_s = CubicSpline(work.s, work.values, axis=1, bc_type="natural")
+        expected = [CubicSpline(work.rho, along_s(hills.s[i]), bc_type="natural")(hills.rho[i]) / settings.kT
+                    for i in frames]
+        np.testing.assert_allclose(np.diff(result[-len(frames):]), np.diff(expected), atol=1e-10, rtol=0)
 
 
 def test_estimator_padding_sensitivity_with_the_toy_wall():
-    from fmeta.analysis.representatives import _sliced
     from fmeta.engine.grid import BiasGrid
 
     toy = make_toy()

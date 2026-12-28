@@ -175,7 +175,7 @@ def _replicas(out, config, start, workdir, device, *, starts, replica_index=None
                    max_step_offset=abs(steps - interval * count), md=md, metad=metad)
 
 
-def compare(root: Path, config: Config, starts: list[Path], device=None, *, devices=None) -> dict:
+def compare(root: Path, config: Config, starts: list[Path], device=None, *, devices=None, report=None) -> dict:
     """Compare raw trajectory averages, without eligibility filters or WT reweighting."""
     out = Path(root) / "controls"
     with directory_lock(out):
@@ -207,5 +207,5 @@ def compare(root: Path, config: Config, starts: list[Path], device=None, *, devi
         with TemporaryDirectory(dir=out) as tmp:
             path = Path(tmp) / "summary.json"
             path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
-            path.replace(out / path.name)
+            path.replace(report if report is not None else out / path.name)
         return result
