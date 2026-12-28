@@ -13,7 +13,8 @@ def test_directional_entrypoints(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr("fmeta.workflow.run_all", capture)
     main(["apo-to-holo", "--protein", "apo.pdb", "--sequence", "seq.fasta",
-          "--msa", "seq.a3m", "--ligand-smiles", "C"])
+          "--msa", "seq.a3m", "--ligand-smiles", "C", "--backend", "openmm"])
+    assert calls[0].run.backend == "openmm"
     path = tmp_path / "task.yaml"
     path.write_text("input: {complex: holo.pdb, ligand_resname: LIG}")
     main(["holo-to-apo", str(path), "--ligand-chain", "A", "--ligand-resid", "52"])
@@ -31,8 +32,13 @@ def test_directional_entrypoints(monkeypatch, tmp_path):
     main(["holo-to-apo", str(path)])
     assert calls[-1].ensemble is None
     monkeypatch.setattr("fmeta.workflow.format_summary", lambda result: "binding")
-    main(["binding", "--protein", "apo.pdb", "--ligand", "ligand.sdf"])
+    main(["binding", "--protein", "apo.pdb", "--ligand", "ligand.sdf", "--backend", "cupotential"])
+    assert calls[-1].run.backend == "cupotential"
     assert calls[-1].task == "binding" and calls[-1].ensemble is None
+    main(["holo-to-apo", "--complex", "holo.pdb", "--ligand-residue", "GLC:B:1",
+          "--ligand-residue", "GLC:B:2", "--backend", "openmm"])
+    assert calls[-1].input.ligand_residues == ["GLC:B:1", "GLC:B:2"]
+    assert calls[-1].run.backend == "openmm"
 
 
 def test_resume_does_not_mix_predictions_or_drop_starts(tmp_path, monkeypatch):

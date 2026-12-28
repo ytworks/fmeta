@@ -140,17 +140,17 @@ def test_directional_ensemble_challenges_and_replays(inputs, tmp_path, monkeypat
 
     protein, ligand = write_membrane_inputs(tmp_path) if membrane else inputs
     forward = task == "apo-to-holo"
+    receptor = app.PDBFile(protein)
+    model = app.Modeller(receptor.topology, receptor.positions)
+    topology, positions = read_ligand(ligand, "BNZ")
+    model.add(topology, positions * unit.nanometer)
+    holo = tmp_path / "complex.pdb"
+    with holo.open("w") as handle:
+        app.PDBFile.writeFile(model.topology, model.positions, handle, keepIds=True)
     if forward:
         boltz_config, calls = _prediction(inputs, tmp_path, monkeypatch)
         source = boltz_config.to_dict()["input"]
     else:
-        receptor = app.PDBFile(protein)
-        model = app.Modeller(receptor.topology, receptor.positions)
-        topology, positions = read_ligand(ligand, "BNZ")
-        model.add(topology, positions * unit.nanometer)
-        holo = tmp_path / "complex.pdb"
-        with holo.open("w") as handle:
-            app.PDBFile.writeFile(model.topology, model.positions, handle, keepIds=True)
         source = dict(complex=holo.name, ligand_resname="BNZ")
     path = Path(_config(tmp_path, task, source, membrane))
     data = yaml.safe_load(path.read_text())
@@ -159,9 +159,10 @@ def test_directional_ensemble_challenges_and_replays(inputs, tmp_path, monkeypat
                             pilot_ps=0.008, validation_ps=0.004)
     path.write_text(yaml.safe_dump(data))
     work = tmp_path / "ensemble"
-    args = ["-v", task, str(path), "-o", str(work), "--evaluate", str(protein)]
-    if not forward and not membrane:
-        args.extend(["--controls", "md"])
+    args = ["-v", task, str(path), "-o", str(work), "--evaluate", str(holo if forward else protein)]
+    if not membrane:
+        # CPU device numbers are scheduler slots, including challenges and MD controls.
+        args.extend(["--controls", "md", "--gpus", "0,1"])
     cli(args)
     output = work / "structures"
     doc = json.loads((output / "summary.json").read_text())
@@ -176,11 +177,25 @@ def test_directional_ensemble_challenges_and_replays(inputs, tmp_path, monkeypat
     if forward:
         assert len(calls) == 1
         assert [s["source"]["boltz"]["model"] for s in doc["starts"]] == [2, 1]
+        assert len(list(output.glob("rank_*.sdf"))) == 5
+        assert "boltz" in doc["evaluation"]["averages"]
+        assert doc["evaluation"]["averages"]["selected"]["n_within_2A"] == 5
+        control = json.loads((work / "controls/summary.json").read_text())
+        assert control["target_sha256"] == doc["evaluation"]["target_sha256"]
+        assert control["mean"]["md"]["target_ligand_rmsd_nm"] < 0.2
     elif membrane:
         prepared = load_prepared(work / "starts/model_00")
         assert prepared.selection.lipid.size and not prepared.selection.ligand.size
         assert prepared.meta["pocket"]["kind"] == "contacts-water"
     else:
+        from fmeta.scheduler import read_schedule, verify_schedule
+        schedules = read_schedule(work / "schedule.jsonl")
+        assert all(not verify_schedule(events) for events in schedules)
+        names = [job["key"] for events in schedules for job in events[0]["jobs"]]
+        assert sum(name.startswith("validate_") for name in names) == len(doc["validation"])
+        assert sum(name.startswith("control_") for name in names) == 2
+        assert doc["evaluation"]["stages"]["saved"]["count"] == 24
+        assert doc["evaluation"]["stages"]["window"]["count"] == 12
         assert len(json.loads((work / "controls/summary.json").read_text())["replicas"]) == 2
         assert "contacts" in doc["structures"][0]
     for item in doc["structures"]:
@@ -192,9 +207,17 @@ def test_directional_ensemble_challenges_and_replays(inputs, tmp_path, monkeypat
     monkeypatch.setattr("fmeta.ensemble.simulate", no_launch)
     cli(["-v", "export", str(work)])
     assert doc == json.loads((output / "summary.json").read_text())
+    cli(["-v", "export", str(work), "--window", "second_half"])
+    alternate = work / "selections/second_half-tp-equal-wt-wt/summary.json"
+    assert json.loads(alternate.read_text())["structures"] == doc["structures"]
+    assert doc == json.loads((output / "summary.json").read_text())
     if not membrane:
         cli(args)
         assert doc == json.loads((output / "summary.json").read_text())
+        monkeypatch.setattr("fmeta.generation._prepare", no_launch)
+        monkeypatch.setattr("fmeta.generation._production", no_launch)
+        cli(["-v", task, "--reselect", "-o", str(work), "--window", "second_half"])
+        assert json.loads(alternate.read_text())["structures"] == doc["structures"]
         if forward:
             assert len(calls) == 1
         with pytest.raises(ValueError, match="ensemble already exists"):

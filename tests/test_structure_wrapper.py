@@ -84,6 +84,7 @@ def test_existing_model_cache_runs_offline_without_fetch(wrapper, tmp_path, expl
 @pytest.mark.parametrize("command", [
     ("holo-to-apo", "task.yaml"), ("-vv", "--ver", "holo-to-apo", "task.yaml"),
     ("apo-to-holo", "--help"), ("apo-to-holo", "--hel"),
+    ("apo-to-holo", "--reselect", "-o", "runs/existing"),
 ])
 def test_reverse_and_help_run_without_the_boltz_environment(wrapper, command):
     (run,) = wrapper("fmeta", "--verbose", *command)

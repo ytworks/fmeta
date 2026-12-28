@@ -47,7 +47,12 @@ reverse command runs offline without Boltz-2. See the [worked input examples](..
   No MSA server or single-sequence fallback is used.
 - For `holo-to-apo`, supply `input.complex` and `input.ligand_resname`. Specify
   `ligand_chain`, `ligand_resid` and `ligand_icode` under `input` as needed.
-  The selected residue must be unique and noncovalent. Its initial contacts
+  The selected residue must be unique and noncovalent. Identify free amino acids
+  by chain and residue number. For a single connected group replace these fields
+  with `input.ligand_residues: ["GLC:B:1", "GLC:B:2"]` or repeat
+  `--ligand-residue NAME:CHAIN:RESID[:ICODE]`. Record inter-residue bonds in
+  the input. External covalent bonds, polymer segments and disconnected groups
+  are rejected. The initial contacts
   define the pocket before ligand removal. This task needs no SMILES, sequence
   or MSA. Optional `input.pocket_groups` holds four lists of
   Cα selectors like `A:101` or `B:47A` (insertion code A), paired in order.
@@ -58,8 +63,9 @@ and midplane at z = 0. Set `membrane: true`, use the membrane preset or add
 `--membrane POPC`. The forward workflow fits each complex to the Apo reference
 before OpenMM builds its bilayer. Reverse preparation keeps the input orientation.
 Use `system.keep_hetero` for additional components with force-field support,
-including a structural sodium ion when needed. Forward preparation copies kept
-groups from the original reference after alignment.
+including a structural sodium ion when needed. Forward preparation places retained groups by local backbone
+alignment and checks clashes and coordination. This geometric screen cannot
+supply missing force-field parameters or validate metal chemistry.
 
 ### Ensemble settings
 
@@ -74,20 +80,22 @@ uses about `12 × atom count + 80` bytes per frame.
 
 | Key within `ensemble` | Default | Effect |
 |---|---|---|
-| `models` | 5 | Use 1–5 Boltz-2 models in confidence order, capped by the number of replicas. Assign replicas round-robin. Reverse runs have one starting model. |
-| `model_index` | 0 | Leave this at zero in the root configuration. The workflow assigns the confidence rank to each child. |
+| `models` | 5 | Use 1–5 distinct valid Boltz-2 models in batch order, then descending confidence, capped by the number of replicas. Assign replicas round-robin. Reverse runs have one starting model. |
+| `max_prediction_batches` | 4 | Allow 1–100 offline batches of five. Start at `run.seed`, then increment. `boltz/selection.json` records ranks, seeds, file and aligned-coordinate hashes, slots and reasons for rejection. Stop on a shortfall. |
+| `model_index` | 0 | Leave this at zero in the root configuration. The workflow assigns the accepted slot to each child. |
 | `keep_metals` | true | Keep recognised monatomic Ca, Mg, Mn and Zn residues. Explicit `system.keep_hetero` entries still apply if disabled. |
 | `contact_k` | 250 | Forward contact restraint strength in kJ/mol/nm² during restrained equilibration. Zero disables this term. |
 | `contact_tolerance_nm` | 0.05 | Allow this much additional separation beyond each predicted contact before applying the restraint. |
 | `pocket_cv` | contacts-water | Reverse pair of collective variables. Alternatives are `torsion-rg` and `widths`. |
 | `pilot_ps` | 100 | Duration in ps of independent unbiased calibration per start. Adaptation needs at least two integration steps. |
 | `adapt_bias` | true | Use the pilot to adjust initial hill widths and height. False retains the configured bias and still records the pilot. |
+| `adapt_height` | true | If false, use the requested `metad.height` even when adapting widths. A changed pilot setting requires a fresh run. |
 | `candidates` | 10 | Test 5–100 candidate medoids, capped by the number of positive-weight observations. |
 | `validation_ps` | 100 | Duration in ps of each unbiased stability check from the candidate's full saved frame. |
 | `validation_repeats` | 2 | Independent checks per candidate, from 1 to 100. Each repeat must pass. |
 | `max_pocket_drift_nm` | 0.25 | Maximum mean pocket Cα displacement RMSD per repeat after fitting the protein globally to the candidate. |
-| `min_contact_fraction` | 0.3 | Minimum fraction of initial closest ligand–residue atom pairs retained within 0.5 nm, used for forward eligibility and validation. |
-| `max_pose_drift_nm` | 0.3 | Maximum ligand heavy-atom RMSD after the global protein fit for a forward validation snapshot to count as retained. |
+| `min_contact_fraction` | 0.3 | Minimum fraction of initial contacting residues with any ligand contact between heavy atoms within 0.5 nm, used for forward eligibility and validation. |
+| `max_pose_drift_nm` | 0.3 | Maximum symmetry-corrected ligand heavy-atom RMSD after the global protein fit for a forward validation snapshot to count as retained. |
 | `min_retention` | 0.7 | Required fraction of snapshots meeting both pose and contact tests in each forward repeat. |
 
 The reverse defaults are bias factor 12, initial hill height 1 kJ/mol,
@@ -101,6 +109,13 @@ The reverse defaults are bias factor 12, initial hill height 1 kJ/mol,
 | `widths` | Two distances between opposing groups of Cα atoms. Use automatic groups or `input.pocket_groups`. | 0.05 nm each |
 
 ### Selection, replay and optional comparisons
+
+The directional commands and `binding` accept `--backend auto|openmm|cupotential`.
+Use the original settings to resume. Independent starts, candidates and MD
+controls share the production scheduler and its device slots. Boltz inference
+runs in the parent on the first device before starting model preparation.
+Set nonzero `equilibration.seed` and `run.seed` to seed velocities, integrators
+and barostats. GPU trajectories may still differ across runs.
 
 Each start has its own `starts/model_XX/` directory, including `equil/pilot.json`
 and `repN/` trajectories. The [selection design](design/structures.md) describes
@@ -122,7 +137,32 @@ from saved trajectories and completed validation records. A changed sampling
 plan, including length, requires a fresh ensemble directory. You may add
 `--evaluate target.pdb` or a top-level `evaluation` path without changing the
 sampling plan. The target is read after ranking and compared with the input,
-starting models, equilibrated structures and exports.
+starting models, equilibrated structures and exports. For forward ensembles,
+`rank_XX.sdf` and its digest link the ligand to the protein and frame. To
+select an experimental ligand explicitly use `--evaluate-ligand BEN:A:1`
+or `evaluation_ligand`. Without a match, automatic evaluation can report
+protein errors alone. The input target is never used to choose predictions.
+
+Both directional commands and `export` support these analysis options.
+
+| Flag | Default | Other choices |
+|---|---|---|
+| `--window` | `auto` | `full` or `second_half`. Explicit windows never fall back. |
+| `--estimator` | `tp` | `mbar` fits a sliced bias model separately per trajectory and window. |
+| `--mixing` | `equal` | `ess` weights contributing trajectories by their conditional Kish ESS. |
+| `--shortlist` | `wt` | `opening` requires ten candidates, reverse contacts-water and at least ten weighted frames. |
+| `--selector` | `wt` | `crosswt` requires at most ten candidates and five passes from at least two trajectories. |
+
+Use `fmeta holo-to-apo --reselect -o WORKDIR --window full` or its forward
+counterpart to compute missing checks from completed full trajectories. It
+reads the saved configuration, allows a different GPU list and evaluation,
+and skips prediction, preparation, equilibration and production. Add
+`--controls md` to compute or rescore ordinary MD. A metal switch requires
+fresh production. `export` only reads existing checks. Old forward traces
+lack symmetry-aware geometry and need new checks. Nondefault choices write
+to `selections/WINDOW-ESTIMATOR-MIXING-SHORTLIST-SELECTOR/`. Re-evaluating
+the same selection replaces that report. The default uses `structures/`.
+See the [comparison procedure](plans/2026-12-28-apo-holo-corrections.md).
 
 - `--controls md` adds independent ordinary MD of the requested production
   length from each replica's equilibrated system. `controls/summary.json`

@@ -241,12 +241,13 @@ ESS nor relative model populations are corrected for time correlation.
 #### Selection and scoring
 
 The experimental reverse opening shortlist keeps five WT medoids. Split
-the prepared pocket Cα atoms at the mean along their first principal axis.
+the input-matched protein Cα atoms at the mean along their first principal axis.
 Rank frames by increasing separation of those groups, decreasing contacts
 and increasing hydration. In the highest combined quartile take up to one
 weighted medoid per trajectory, visiting the best ranks first. Fill vacant
-slots from the ten WT medoids. Pocket separation is a proxy for opening,
-which can miss a hinge motion outside the site. Validate all new candidates.
+slots from the ten WT medoids. Lobe separation is a proxy for domain opening
+and can miss a hinge motion transverse to the main axis. Record separation,
+contacts and hydration for all ten candidates. Validate all new candidates.
 
 CrossWT exhaustively compares five-member subsets of passing candidates
 from a pool of at most ten. Minimise weighted nearest-representative distance

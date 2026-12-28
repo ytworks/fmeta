@@ -87,7 +87,7 @@ configure_fmeta_direction() {
     for arg in "$@"; do
         case "$arg" in
             --) break ;;
-            -h|--h|--he|--hel|--help) return 0 ;;
+            -h|--h|--he|--hel|--help|--reselect) return 0 ;;
         esac
     done
     BOLTZ_DIR="${FMETA_BOLTZ_CACHE:-$HOME/.cache/fmeta/boltz2}"

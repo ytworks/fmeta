@@ -17,6 +17,7 @@ import numpy as np
 import openmm.app as app
 import openmm.unit as unit
 
+from .analysis.conformations import assemble_chains, chain_links
 from .config import Config
 from .engine.pocket import pocket_from_dict
 from .engine.runner import load_run_metadata
@@ -65,7 +66,7 @@ def _trajectory_cvs(run, meta, atoms, funnel):
     return pocket_from_dict(meta["pocket"]).remap(atoms).evaluate
 
 
-def _samples(directory, run, selection, meta, protein, funnel):
+def _samples(directory, run, selection, meta, protein, funnel, *, links=()):
     """Check the two records of each trajectory against a single checkpoint."""
     with zipfile.ZipFile(directory / "checkpoint.zip") as archive:
         checkpoint = json.loads(archive.read("meta.json"))
@@ -80,13 +81,19 @@ def _samples(directory, run, selection, meta, protein, funnel):
     if funnel is not None:
         ligand = _indices(atoms, selection.heavy_atoms("ligand"))
         site = _indices(atoms, meta["pocket_atoms"])
+    elif links and subset is not None:
+        links = tuple((*_indices(atoms, [i, j]), _indices(atoms, members)) for i, j, members in links)
     fields = pocket_from_dict(meta["pocket"]).fields if funnel is None else None
     rows = read_samples(directory, n_frames, pocket=funnel is None, fields=fields)
     frames = read_dcd(directory / "traj.dcd", len(atoms), n_frames)
     for row, (xyz, box) in zip(rows, frames, strict=True):
         if row.step != row.frame * interval or not math.isclose(row.time_ps, row.step * run["timestep_ps"]):
             raise ValueError(f"{directory}: energy step or time disagrees with DCD frame {row.frame}")
-        measured = cvs(xyz, box) if funnel is None else cvs(xyz)
+        if funnel is None:
+            xyz = assemble_chains(xyz, box, links)
+            measured = cvs(xyz, box)
+        else:
+            measured = cvs(xyz)
         if not np.allclose(measured, (row.cv1, row.cv2), atol=CV_TOLERANCE_NM, rtol=0):
             raise ValueError(f"{directory}: energy CVs disagree with DCD frame {row.frame}")
         eligible = funnel is None or _bound(row.cv1, funnel, xyz, box, ligand, site)
@@ -109,7 +116,7 @@ def _directories(root, config):
     return expected
 
 
-def _rank(directories, meta, selection, protein, funnel):
+def _rank(directories, meta, selection, protein, funnel, links):
     """Keep only five sets of protein coordinates in memory across all runs."""
     best = []
     total = eligible = 0
@@ -121,7 +128,7 @@ def _rank(directories, meta, selection, protein, funnel):
         backends.add(run["backend"])
         if len(backends) > 1:
             raise ValueError("structure ranking requires a single back end across all runs")
-        for row, xyz, box in _samples(directory, run, selection, meta, protein, funnel):
+        for row, xyz, box in _samples(directory, run, selection, meta, protein, funnel, links=links):
             total += 1
             if xyz is None:
                 continue
@@ -149,11 +156,12 @@ def _write_one(directory, topology, fit, meta, candidate, rank):
         app.PDBFile.writeFile(topology, aligned * unit.nanometer, handle, keepIds=True)
     fields = pocket_from_dict(meta["pocket"]).fields if "pocket" in meta else None
     values = dict(zip(row.columns(pocket=meta["task"] == "holo-to-apo", fields=fields), row, strict=True))
-    return dict(rank=rank, pdb=name, replica=replica, walker=walker, **values, rmsd_nm=rmsd)
+    record = dict(rank=rank, pdb=name, replica=replica, walker=walker, **values, rmsd_nm=rmsd)
+    return record, xyz, rotation, translation
 
 
 def _write(directory, topology, fit, meta, best):
-    ranking = [_write_one(directory, topology, fit, meta, record, i) for i, record in enumerate(best, 1)]
+    ranking = [_write_one(directory, topology, fit, meta, record, i)[0] for i, record in enumerate(best, 1)]
     _write_csv(directory, ranking)
     return ranking
 
@@ -211,7 +219,8 @@ def export_structures(workdir) -> dict:
         protein = selection.protein[amino[selection.protein]]
         fit = _indices(protein, meta["fit_atoms"])
         output = subset_topology(topology, protein, for_pdb=True)
-        best, total, eligible = _rank(directories, meta, selection, protein, funnel)
+        links = () if funnel else chain_links(topology, selection.protein, np.load(prepared / "positions.npy"))
+        best, total, eligible = _rank(directories, meta, selection, protein, funnel, links)
         with TemporaryDirectory(dir=root) as staging:
             stage = Path(staging) / "structures"
             stage.mkdir()
