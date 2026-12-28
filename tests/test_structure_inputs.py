@@ -110,8 +110,8 @@ def test_whole_peptide_separate_from_protein_but_not_one_of_its_residues(tmp_pat
         remove_ligand(source, tmp_path / "ambiguous")
 
 
-@pytest.mark.parametrize("suffix", [".pdb", ".cif"])
-def test_same_chain_hetero_amino_acids_without_ter(tmp_path, suffix):
+@pytest.mark.parametrize("suffix, split", [(".pdb", False), (".pdb", True), (".cif", False)])
+def test_same_chain_hetero_amino_acids(tmp_path, suffix, split):
     path = tmp_path / ("same_chain" + suffix)
     top = app.Topology()
     chain = top.addChain("A")
@@ -130,6 +130,8 @@ def test_same_chain_hetero_amino_acids_without_ter(tmp_path, suffix):
         writer.writeFile(top, xyz * unit.nanometer, handle, keepIds=True)
     lines = ["HETATM" + line[6:] if line.startswith("ATOM") and "GLY" in line else line
              for line in path.read_text().splitlines()]
+    if split:
+        lines.insert(next(i for i, line in enumerate(lines) if line.startswith("HETATM    6")), "TER")
     path.write_text("\n".join(lines) + "\n")
     source = InputConfig(complex=str(path), ligand_residues=["GLY:A:2"])
     _, pocket, info = remove_ligand(source, tmp_path / "apo")

@@ -105,8 +105,10 @@ class LigandLinks:
 
     def detached_neighbors(self, residues):
         """Other free hetero amino acids sharing a chain with an amino-acid ligand."""
-        chains = {r.chain for r in residues if r.name.upper() in AMINO_ACIDS}
-        return [r for r in sorted(self.free_amino, key=lambda r: r.index) if r.chain in chains and r not in residues]
+        # TER can split a single author chain ID into several OpenMM Chain objects.
+        chains = {r.chain.id.strip() for r in residues if r.name.upper() in AMINO_ACIDS}
+        return [r for r in sorted(self.free_amino, key=lambda r: r.index)
+                if r.chain.id.strip() in chains and r not in residues]
 
     def validate(self, residues, *, require_connected):
         """Forward evaluation can also establish connectivity from a complete chemical template."""
