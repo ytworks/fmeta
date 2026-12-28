@@ -107,6 +107,15 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 
 ## Change Log
 
+### 2026-12-28 — [progress] CPU checks and historical accuracy
+- What: official Docker CPU suite passed (325), including paired re-selection with a missing
+  repeat. Scoped slow checks covered water and POPC, fixed Boltz predictions and MD controls.
+  Replayed 78 trypsin traces, 60 large-motion candidates, 120 repeat decisions and 30 poses.
+- Why: WT missed the closest reverse frame and lost to uniform sampling on all three pairs.
+  Late candidate means improved on RbsB and LAO but worsened on GMPK. New stability checks,
+  long controls, the independent case and both GPU gates remain pending.
+- Refs: #7–#11, examples/structures/{trypsin,window,pose}-audit.md, compare_accuracy.py.
+
 ### 2026-12-28 — [amendment] R12 structure accuracy and repeatable comparisons
 - What: bounded Boltz batches, local metal placement, connected ligands, seeded dynamics,
   chain imaging, height control, multi-device scheduling, symmetric pose and contact checks,

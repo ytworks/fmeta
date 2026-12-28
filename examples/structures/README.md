@@ -16,6 +16,11 @@ The [bidirectional benchmark](bidirectional.md) compares two methods for
 selecting five structures on RbsB, human GMPK and LAO. The primary references
 are the original experimental coordinates in each direction.
 
+See the [current comparison procedure](../../docs/plans/2026-12-28-apo-holo-corrections.md)
+for product commands and matched controls. The [trypsin replay](trypsin-audit.md),
+[window comparison](window-audit.md) and [pose audit](pose-audit.md)
+use archived data from the earlier implementation.
+
 The [earlier production runs](production.md) and [selection comparison](selection.md)
 used a single prepared system and a different selection protocol. They do not
 by themselves establish the accuracy of the new defaults.
@@ -82,7 +87,8 @@ opposing Cα groups with [input.pocket_groups](../../docs/configuration.md#direc
 ## Inspect the five candidates
 
 Both tasks write `work/structures/rank_01.pdb` through `rank_05.pdb`,
-`ranking.csv` and `summary.json`. Inspect `warnings`, `reliability` and each
+`ranking.csv` and `summary.json`. Forward ensembles pair each protein
+with a heavy-atom ligand SDF in the same frame. Inspect `warnings`, `reliability` and each
 candidate's `stability_passed` field. The workflow ranks representative frames
 after reweighting and unbiased stability checks. Each row identifies the start,
 replica, one-based frame, step and full-system physical potential.
@@ -98,7 +104,7 @@ with and without the supported ions. Both options require extra simulation.
 
 ```bash
 scripts/in_docker.sh --gpus 0 fmeta apo-to-holo runs/structures/trypsin/apo-to-holo.yaml \
-    --evaluate runs/structures/reverse/3ptb.pdb -o runs/structures/trypsin/work
+    --evaluate runs/structures/reverse/3ptb.pdb --evaluate-ligand BEN:A:1 -o runs/structures/trypsin/work
 scripts/in_docker.sh --gpus 0 fmeta holo-to-apo runs/structures/reverse/holo-to-apo.yaml \
     --evaluate runs/structures/trypsin/2ptn.pdb -o runs/structures/reverse/work
 ```
