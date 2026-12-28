@@ -172,6 +172,12 @@ See the [comparison procedure](plans/2026-12-28-apo-holo-corrections.md).
   the opposite treatment of recognised metals, including fresh preparation,
   equilibration and controls. It requires a supported metal in the reference
   and an original configuration retaining either all or none of these metals.
+  Forward prediction screens each candidate for both compositions before MD.
+  The v3 selection record covers `keep_metals`, normalised `keep_hetero` and
+  the paired composition. The two arms use identical prediction slots.
+  An existing prepared slot that fails rechecking requires a new work directory.
+  A retained ion with no direct protein donor has a `coordination_warning`
+  in the placement report. Local fit and clash criteria still apply.
   See `controls/metals.json` and the separate comparison directory it names.
 
 ### Earlier single-system runs

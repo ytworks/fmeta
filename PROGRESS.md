@@ -107,6 +107,14 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 
 ## Change Log
 
+### 2026-12-28 — [amendment] Match the two metal control compositions
+- What: Selection v3 records the requested metals and other retained groups. Screen both
+  compositions before preparation and keep identical, validated prediction slots. Track
+  specific direct donors and flag ions without direct protein coordination.
+- Why: A composition-blind cache could select an invalid control. A backbone atom could
+  mask a displaced side chain, while an outer-sphere ion always failed.
+- Refs: #11 review finding 1, FM-D19, tests/test_boltz.py.
+
 ### 2026-12-28 — [progress] Shared GPU checks for the directional workflows
 - What: On efc6c76 in the official Docker image, all 25 GPU tests and all 19 items of
   `fmeta check` per backend passed on CUDA with no skips. On two RTX PRO 6000 GPUs,

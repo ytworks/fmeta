@@ -189,6 +189,97 @@ def test_replicas_share_one_stereoisomer(prediction, tmp_path, monkeypatch):
     assert "stereochemistry" in report["attempts"][1]["reason"]
 
 
+@pytest.fixture
+def metal_prediction(prediction, monkeypatch):
+    legacy, calls = prediction
+    config = Config.from_dict({**legacy.to_dict(), "run": {}, "ensemble": {"models": 2, "keep_metals": False}})
+    place = boltz._place
+
+    def screen(config, inputs, path, info, out):
+        # Only the highest-confidence prediction would clash with the retained ion.
+        if info["model"] == 2 and (config.ensemble.keep_metals or
+                                  any(name.strip().upper() == "CA" for name in config.system.keep_hetero)):
+            raise ValueError("CA clash after transfer")
+        return place(config, inputs, path, info, out)
+
+    monkeypatch.setattr(boltz, "_place", screen)
+    return config, calls
+
+
+def test_composition_changes_rescreen_cached_predictions_and_guard_worker(metal_prediction, tmp_path):
+    config, calls = metal_prediction
+    start = tmp_path / "starts/model_00"
+    assert boltz.ranked_models(config, tmp_path, 1)[0]["model"] == 2
+    config.ensemble.keep_metals = True
+    with pytest.raises(ValueError, match="do not match this start"):
+        boltz.predict_complex(config, start, 1)
+    assert boltz.ranked_models(config, tmp_path, 1)[0]["model"] == 1
+    config.ensemble.keep_metals = False
+    assert boltz.ranked_models(config, tmp_path, 1)[0]["model"] == 2
+    config.system.keep_hetero = ["CA"]
+    assert boltz.ranked_models(config, tmp_path, 1)[0]["model"] == 1
+    config.system.keep_hetero = [" ca ", "CA"]
+    assert boltz.predict_complex(config, start, 1)[2]["boltz"]["model"] == 1
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_matched_metal_arms_share_only_jointly_valid_slots(metal_prediction, tmp_path, keep, monkeypatch):
+    from fmeta import generation
+
+    config, calls = metal_prediction
+    config.ensemble.keep_metals = keep
+    config.run.replicas = 2
+    other = replace(config, ensemble=replace(config.ensemble, keep_metals=not keep))
+    sibling = tmp_path / "controls" / ("without_metals" if keep else "with_metals")
+    models = []
+
+    def prepare(arm, starts, i, device):
+        child = generation._local_config(arm, i, len(starts))
+        _, _, info = boltz.predict_complex(child, starts[i], device)
+        models.append(info["boltz"])
+
+    monkeypatch.setattr(generation, "_prepare_one", prepare)
+    generation._prepare(tmp_path, config, generation._starts(tmp_path, config), [1], (other, keep, {"CA"}))
+    generation._prepare(sibling, other, generation._starts(sibling, other), [1])
+    assert [m["model"] for m in models] == [1, 4, 1, 4]
+    assert models[:2] == models[2:]
+    assert "clash" in json.loads((tmp_path / "boltz/selection.json").read_text())["attempts"][0]["reason"]
+    assert len(calls) == 1
+
+
+def test_new_metal_control_cannot_replace_frozen_slots(metal_prediction, tmp_path):
+    config, calls = metal_prediction
+    models = boltz.ranked_models(config, tmp_path, 1)
+    prepared = tmp_path / "starts/model_00/prepared"
+    prepared.mkdir(parents=True)
+    (prepared / "meta.json").write_text("{}")
+    (prepared / "report.json").write_text(json.dumps({"info": {"source": {"boltz": models[0]}}}))
+    plan = tmp_path / "boltz/selection.json"
+    initial = plan.read_bytes()
+    other = replace(config, ensemble=replace(config.ensemble, keep_metals=True))
+    with pytest.raises(ValueError, match="clash.*new work directory"):
+        boltz.ranked_models(config, tmp_path, 1, other)
+    assert plan.read_bytes() == initial and len(calls) == 1
+    with pytest.raises(ValueError, match="new work directory"):
+        boltz.ranked_models(other, tmp_path, 1)
+    assert plan.read_bytes() == initial and len(calls) == 1
+
+    # A v2 selection lacks the composition. Recheck its actual slots, even
+    # when both arms would otherwise get cache hits for the same model files.
+    legacy = json.loads(initial)
+    legacy["identity"]["version"] = 2
+    for key in ("keep_metals", "keep_hetero"):
+        del legacy["identity"][key]
+    plan.write_text(json.dumps(legacy))
+    with pytest.raises(ValueError, match="clash.*new work directory"):
+        boltz.ranked_models(config, tmp_path, 1, other)
+    assert json.loads(plan.read_text()) == legacy
+    assert boltz.ranked_models(config, tmp_path, 1) == models
+    assert boltz.predict_complex(config, prepared.parent, 1)[2]["boltz"] == models[0]
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize("correct, opposite, unspecified", [
     ("F[C@](Cl)(Br)I", "F[C@@](Cl)(Br)I", "FC(Cl)(Br)I"),
     ("F/C=C/F", "F/C=C\\F", "FC=CF"),
@@ -265,6 +356,50 @@ def test_metal_tracks_local_site_and_rejects_clash():
     moved[7] = xyz[7]
     moved[1] += [0.20, 0, 0]
     model = app.Modeller(ref, moved * unit.nanometer)
+    model.delete([metal])
+    with pytest.raises(ValueError, match="coordination changed"):
+        boltz._add_hetero(model, ref, xyz, ["CA"])
+
+
+def test_outer_sphere_metal_still_requires_local_fit():
+    ref = app.Topology()
+    chain = ref.addChain("A")
+    for _ in range(3):
+        res = ref.addResidue("GLY", chain)
+        ref.addAtom("CA", app.element.carbon, res)
+        ref.addAtom("O", app.element.oxygen, res)
+    metal = ref.addResidue("MG", ref.addChain("M"))
+    ref.addAtom("MG", app.element.magnesium, metal)
+    xyz = np.array([axis * d for axis in np.eye(3) for d in (0.55, 0.45)] + [np.zeros(3)])
+    model = app.Modeller(ref, xyz * unit.nanometer)
+    model.delete([metal])
+    report, = boltz._add_hetero(model, ref, xyz, ["MG"])
+    assert report["coordinating_residues"] == 0 and "coordination_warning" in report
+    xyz[-1] = [2., 0., 0.]
+    with pytest.raises(ValueError, match="insufficient local support"):
+        boltz._add_hetero(model, ref, xyz, ["MG"])
+
+
+def test_equivalent_sidechain_donor_can_swap_but_backbone_cannot_replace_it():
+    ref = app.Topology()
+    chain = ref.addChain("A")
+    for name in ("ASP", "GLY", "GLY"):
+        res = ref.addResidue(name, chain)
+        ref.addAtom("CA", app.element.carbon, res)
+        if name == "ASP":
+            for atom in ("O", "OD1", "OD2"):
+                ref.addAtom(atom, app.element.oxygen, res)
+    metal = ref.addResidue("CA", ref.addChain("M"))
+    ref.addAtom("CA", app.element.calcium, metal)
+    xyz = np.array([[.4, 0, 0], [.27, 0, 0], [0, .24, 0], [0, .44, 0],
+                    [0, .5, 0], [0, 0, .4], [0, 0, 0]])
+    target = xyz.copy()
+    target[[2, 3]] = target[[3, 2]]
+    model = app.Modeller(ref, target * unit.nanometer)
+    model.delete([metal])
+    boltz._add_hetero(model, ref, xyz, ["CA"])
+    target[3, 1] = .5
+    model = app.Modeller(ref, target * unit.nanometer)
     model.delete([metal])
     with pytest.raises(ValueError, match="coordination changed"):
         boltz._add_hetero(model, ref, xyz, ["CA"])

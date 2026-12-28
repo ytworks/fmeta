@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import string
 import subprocess
 import tempfile
@@ -229,6 +230,22 @@ def _components(topology, residues):
             yield group
 
 
+def _donors(residue, matched, xyz, centre):
+    """Identify the same direct donors, allowing carboxylate oxygen names to swap."""
+    equivalent = {"ASP": ("OD1", "OD2"), "GLU": ("OE1", "OE2")}.get(residue.name.upper(), ())
+    distances = {}
+    for atom in residue.atoms():
+        if not atom.element or atom.element.symbol not in {"O", "N", "S"}:
+            continue
+        before = float(np.linalg.norm(xyz[atom.index] - centre))
+        if before <= 0.32:
+            names = equivalent if atom.name in equivalent else (atom.name,)
+            key = (names, atom.element)
+            distances[key] = min(before, distances.get(key, before))
+    for (names, element), distance in distances.items():
+        yield distance, [matched[n].index for n in names if n in matched and matched[n].element == element]
+
+
 def _transfer_component(group, xyz, residues, target, obstacles):
     """Use the local backbone fit and check the original first coordination shell."""
     atoms = [a for r in group for a in r.atoms()]
@@ -238,22 +255,18 @@ def _transfer_component(group, xyz, residues, target, obstacles):
         raise ValueError(f"{label} has no heavy atoms for local placement")
     ion = len(atoms) == 1 and atoms[0].element.symbol in {"Ca", "Mg", "Mn", "Zn", "Na", "K"}
     nearby = cKDTree(xyz[heavy])
-    anchors, partners = [], []
+    anchors, partners = [], {}
     for original, predicted in residues.items():
-        matched = {a.name: a for a in predicted.atoms()}
+        matched = {a.name: a for a in predicted.atoms()} if predicted is not None else {}
         backbone = [a for a in original.atoms() if a.name in ("N", "CA", "C", "O") and a.name in matched]
         if backbone:
             distances = nearby.query(xyz[[a.index for a in backbone]])[0]
             anchors.extend((a.index, matched[a.name].index) for a, d in zip(backbone, distances) if d <= 0.6)
         if ion:
-            # Distances per residue survive equivalent side chain oxygen exchanges.
-            donors = [a for a in original.atoms() if a.element and a.element.symbol in {"O", "N", "S"}]
+            donors = list(_donors(original, matched, xyz, xyz[heavy[0]]))
             if donors:
-                distance = np.min(np.linalg.norm(xyz[[a.index for a in donors]] - xyz[heavy[0]], axis=1))
-                if distance <= 0.32:
-                    contacts = [a.index for a in predicted.atoms() if a.element and a.element.symbol in {"O", "N", "S"}]
-                    partners.append((distance, contacts))
-    if len(anchors) < 3 or (ion and not partners):
+                partners[original] = donors
+    if len(anchors) < 3:
         raise ValueError(f"{label} has insufficient local support for placement")
     before_fit, after_fit = np.asarray(anchors).T
     check_fit_points(xyz[before_fit])
@@ -266,15 +279,18 @@ def _transfer_component(group, xyz, residues, target, obstacles):
     if closest < (0.17 if ion else 0.20):
         raise ValueError(f"{label} clash after transfer ({closest:.3f} nm)")
     changes = []
-    for before, donors in partners:
-        if not donors:
-            raise ValueError(f"{label} lost coordinating atoms")
-        after = float(np.linalg.norm(target[donors] - points[0], axis=1).min())
-        changes.append(abs(after - before))
+    for residue, contacts in partners.items():
+        for before, donors in contacts:
+            if not donors:
+                raise ValueError(f"{label} lost coordinating atoms in {residue}")
+            after = float(np.linalg.norm(target[donors] - points[0], axis=1).min())
+            changes.append(abs(after - before))
     if changes and max(changes) > 0.06:
         raise ValueError(f"{label} coordination changed by {max(changes):.3f} nm after transfer")
     report = dict(local_fit_atoms=len(anchors), local_rmsd_nm=rmsd, closest_nm=closest,
-                  coordinating_residues=len(changes), max_coordination_change_nm=float(max(changes, default=0)))
+                  coordinating_residues=len(partners), max_coordination_change_nm=float(max(changes, default=0)))
+    if ion and not partners:
+        report["coordination_warning"] = "No direct protein donors within 0.32 nm. Coordination not verified."
     return indices, moved, points, report
 
 
@@ -288,7 +304,9 @@ def _add_hetero(model, reference, xyz, keep_hetero):
     mobile = ca_chains(model.topology)
     matches = matched_ca({chain: seq for chain, (seq, _) in mobile.items()}, reference)
     source_atoms, atoms = list(reference.atoms()), list(model.topology.atoms())
-    residues = {source_atoms[j].residue: atoms[mobile[chain][1][i]].residue for chain, i, j in matches}
+    # A direct donor in a gap or ambiguous alignment cannot be treated as an outer-sphere ion.
+    residues = {r: None for r in reference.residues() if r.name.upper() in AMINO_CODES}
+    residues.update({source_atoms[j].residue: atoms[mobile[chain][1][i]].residue for chain, i, j in matches})
     target = np.asarray(model.positions.value_in_unit(unit.nanometer))
     obstacles = target[[a.index for a in atoms if a.element and a.element.symbol != "H"]]
     positions, reports = xyz.copy(), {}
@@ -346,7 +364,61 @@ def _request(config, sequences):
     return dict(version=1, sequences=entities), settings, cache
 
 
-def ranked_models(config, workdir, device=None) -> list[dict]:
+def _composition(config):
+    return dict(keep_metals=config.ensemble.keep_metals,
+                keep_hetero=sorted({name.strip().upper() for name in config.system.keep_hetero}))
+
+
+def _identity(config, initial, needed, paired=None):
+    identity = dict(version=3, request=initial, reference_sha256=_sha256(Path(config.input.protein)),
+                    needed=needed, **_composition(config))
+    if paired is not None:
+        identity["paired"] = _composition(paired)
+    return identity
+
+
+def _primary(identity):
+    return {k: v for k, v in identity.items() if k != "paired"}
+
+
+def _publish(path, plan):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(plan, indent=2, allow_nan=False) + "\n")
+    temp.replace(path)
+
+
+def _screen(config, paired, inputs, path, model, out):
+    if paired is None:
+        return _place(config, inputs, path, model, out)
+    for arm, name in ((config, "primary"), (paired, "metal control")):
+        try:
+            placed = _place(arm, inputs, path, model, out)
+        except ValueError as error:
+            raise ValueError(f"{name}: {error}") from error
+    return placed
+
+
+def _frozen_selection(root, prior, identity, request, initial, cache, limit):
+    """Verify all slots before adding a control or resuming a partially prepared run."""
+    if not any(root.glob("starts/model_*/prepared/meta.json")):
+        return None
+    # v2 did not record the composition. Recheck placement before upgrading its selection.
+    legacy = dict(version=2, request=initial, reference_sha256=identity["reference_sha256"], needed=identity["needed"])
+    old = prior.get("identity", {})
+    if (not prior.get("complete") or len(prior["attempts"]) > SAMPLES * limit
+            or (old != legacy and _primary(old) != _primary(identity))):
+        raise ValueError("missing or incompatible frozen Boltz-2 selection, use a new work directory")
+    selected = _selected(root, request, initial, cache, prior)
+    for i, (_, model) in enumerate(selected):
+        prepared = root / "starts" / f"model_{i:02d}" / "prepared"
+        if (prepared / "meta.json").exists():
+            report = json.loads((prepared / "report.json").read_text())
+            if report["info"]["source"]["boltz"] != model:
+                raise ValueError("Boltz-2 predictions changed since preparation, use a new work directory")
+    return selected
+
+
+def ranked_models(config, workdir, device=None, paired=None) -> list[dict]:
     """Validate batches once in the parent, before launching independent starting models."""
     inputs = _validated_inputs(config)
     request, initial, cache = _request(config, inputs[3])
@@ -354,15 +426,27 @@ def ranked_models(config, workdir, device=None) -> list[dict]:
     limit = config.ensemble.max_prediction_batches
     accepted, attempts, seen, geometries = [], [], set(), set()
     isomer = None
-    path = Path(workdir) / "boltz/selection.json"
-    identity = dict(version=2, request=initial, reference_sha256=_sha256(Path(config.input.protein)), needed=needed)
-    # A matched metal control deliberately uses the same starts. Each worker
-    # must still check placement for the requested composition before solvation.
-    if path.is_file():
-        prior = json.loads(path.read_text())
-        if (prior.get("complete") and prior.get("identity") == identity
-                and len(prior["attempts"]) <= SAMPLES * limit):
-            return [model for _, model in _selected(workdir, request, initial, cache, prior)]
+    root = Path(workdir)
+    path = root / "boltz/selection.json"
+    identity = _identity(config, initial, needed, paired)
+    prior = json.loads(path.read_text()) if path.is_file() else {}
+    frozen = _frozen_selection(root, prior, identity, request, initial, cache, limit)
+    if frozen is not None:
+        # Never replace a slot after even one model has been prepared. Check the
+        # same predictions for both arms before writing any change to their plan.
+        old = prior["identity"]
+        if old["version"] != identity["version"] or (paired is not None and old != identity):
+            try:
+                with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+                    for source, model in frozen:
+                        _screen(config, paired, inputs, source, model, Path(tmp))
+            except ValueError as error:
+                raise ValueError(f"Frozen Boltz-2 model rejected: {error}. Use a new work directory") from error
+            _publish(path, dict(prior, identity=identity))
+        return [model for _, model in frozen]
+    if (prior.get("complete") and prior.get("identity") == identity
+            and len(prior["attempts"]) <= SAMPLES * limit):
+        return [model for _, model in _selected(root, request, initial, cache, prior)]
     for batch in range(limit):
         settings = dict(initial, seed=(initial["seed"] + batch) % 2**32)
         directory, models = _cached_predictions(workdir, request, settings, cache, device)
@@ -377,7 +461,7 @@ def ranked_models(config, workdir, device=None) -> list[dict]:
                     row["reason"] = "duplicate"
                     continue
                 try:
-                    placed = _place(config, inputs, directory / model["path"], model, Path(tmp))
+                    placed = _screen(config, paired, inputs, directory / model["path"], model, Path(tmp))
                 except ValueError as error:
                     row["reason"] = str(error)
                     continue
@@ -402,9 +486,7 @@ def ranked_models(config, workdir, device=None) -> list[dict]:
                 accepted.append(model)
         # Each successful batch is durable even if the next inference is interrupted.
         progress = dict(identity=identity, complete=len(accepted) == needed, attempts=attempts)
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(progress, indent=2, allow_nan=False) + "\n")
-        temp.replace(path)
+        _publish(path, progress)
         if progress["complete"]:
             return accepted
     reasons = "; ".join(dict.fromkeys(row["reason"] for row in attempts if row["reason"]))
@@ -437,6 +519,33 @@ def _selected(root, request, initial, cache, plan):
     return starts
 
 
+def stage_metal_control(root, other, config):
+    """Reuse only verified batches and the exact slots screened for both compositions."""
+    plan = json.loads((root / "boltz/selection.json").read_text())
+    request, initial, cache = _request(config, _validated_inputs(config)[3])
+    identity = _identity(config, initial, min(config.ensemble.models, config.run.replicas))
+    parent = plan["identity"]
+    if (parent.get("paired") != _composition(config)
+            or any(parent.get(k) != identity[k] for k in ("version", "request", "reference_sha256", "needed"))):
+        raise ValueError("Boltz-2 selection was not screened for this metal control")
+    selected = _selected(root, request, initial, cache, plan)
+    dest = other / "boltz"
+    path = dest / "selection.json"
+    prior = json.loads(path.read_text()) if path.is_file() else {}
+    frozen = _frozen_selection(other, prior, identity, request, initial, cache, config.ensemble.max_prediction_batches)
+    if frozen is not None and [m for _, m in frozen] != [m for _, m in selected]:
+        raise ValueError("frozen metal control uses different Boltz-2 slots, use a new work directory")
+    dest.mkdir(parents=True, exist_ok=True)
+    for row in plan["attempts"][::SAMPLES]:
+        key = row["cache_key"]
+        if not (dest / key).exists():
+            with tempfile.TemporaryDirectory(dir=dest) as tmp:
+                batch = shutil.copytree(root / "boltz" / key, Path(tmp) / key)
+                batch.rename(dest / key)
+    _selected(other, request, initial, cache, plan)
+    _publish(path, dict(plan, identity=identity))
+
+
 def predict_complex(config, workdir, device=None) -> tuple[str, str, dict]:
     """Place one ranked complex in the reference frame, writing only this start's inputs."""
     inputs = _validated_inputs(config)
@@ -446,8 +555,10 @@ def predict_complex(config, workdir, device=None) -> tuple[str, str, dict]:
     if config.ensemble and root.parent.name == "starts" and root.name == f"model_{index:02d}":
         parent = root.parent.parent
         plan = json.loads((parent / "boltz/selection.json").read_text())
-        if (plan["identity"]["reference_sha256"] != _sha256(Path(config.input.protein))
-                or plan["identity"]["request"] != settings or index >= plan["identity"]["needed"]):
+        identity = plan["identity"]
+        needed = identity["needed"]
+        # model_index is a root slot, while config.run.replicas only counts this child's replicas.
+        if not index < needed <= config.ensemble.models or _primary(identity) != _identity(config, settings, needed):
             raise ValueError("selected Boltz-2 models do not match this start")
         path, info = _selected(parent, request, settings, cache, plan)[index]
     else:

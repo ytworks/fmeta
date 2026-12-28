@@ -193,12 +193,17 @@ frames and correcting chemical equivalences apply to every method.
   valid connectivity, stereochemistry and placement, breaking ties by the
   recorded model order. Keep one stereoisomer across starts. Log every attempted
   prediction and reuse verified batches. Limit seed changes to prediction
-  retries. A metal control uses the same selected predictions.
+  retries. Store the normalised retention settings and any paired composition
+  in selection v3. Screen both arms together before preparing either one.
+  Recheck frozen predictions without changing their order or replacing them.
 - Move each retained component using a fit to at least three noncollinear
   matched backbone atoms within 0.6 nm. Reject heavy-atom distances under
-  0.17 nm for supported monatomic ions or 0.20 nm otherwise. Check the
-  nearest donor per initially coordinating residue within 0.32 nm and reject
-  changes above 0.06 nm. These are input screens with no energy model.
+  0.17 nm for supported monatomic ions or 0.20 nm otherwise. Match donors
+  within 0.32 nm by residue, atom name and element. Use the nearest oxygen
+  for interchangeable Asp OD1/OD2 or Glu OE1/OE2 pairs. Reject a missing
+  donor or a distance change above 0.06 nm. Without direct donors, require
+  the same local anchors and clearance and record a coordination warning.
+  These are geometric input screens with no energy model.
 - Reverse ligand selection can identify a free amino acid or one explicitly
   connected set of residues. Exclude removed residues from protein alignment.
   Reject unresolved selections and external covalent links.

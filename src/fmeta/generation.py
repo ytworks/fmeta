@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import replace
@@ -86,12 +85,23 @@ def _prepare_one(config, starts, i, device):
         equilibrate_stage(local, starts[i], device)
 
 
-def _prepare(root, config, starts, devices):
+def _metal_workdir(root, enabled):
+    return root / "controls" / ("without_metals" if enabled else "with_metals")
+
+
+def _prepare(root, config, starts, devices, alternate=None):
     """Round-robin assignment keeps run.replicas the total across all starting models."""
     devices = devices or [None]
-    if config.task == "apo-to-holo" and any(not (s / "prepared/meta.json").exists() for s in starts):
-        from .system.boltz import ranked_models
-        models = ranked_models(config, root, devices[0])
+    if config.task == "apo-to-holo" and (alternate or any(not (s / "prepared/meta.json").exists() for s in starts)):
+        from .system.boltz import ranked_models, stage_metal_control
+        if alternate:
+            second, enabled, _ = alternate
+            other = _metal_workdir(root, enabled)
+            with directory_lock(other):
+                models = ranked_models(config, root, devices[0], second)
+                stage_metal_control(root, other, second)
+        else:
+            models = ranked_models(config, root, devices[0])
         if len(models) < len(starts):
             raise ValueError("insufficient Boltz-2 models for the requested starting structures")
         for work, model in zip(starts, models):
@@ -142,7 +152,7 @@ def generate(config, workdir, *, controls=False, selection=None, expected_models
     devices = resolve_devices(config.run.mode, config.run.gpus, config.run.platform, per_gpu=config.run.per_gpu)
     with directory_lock(root):
         starts = _plan(root, config)
-        _prepare(root, config, starts, devices)
+        _prepare(root, config, starts, devices, alternate)
         if expected_models is not None and _model_hashes(starts) != expected_models:
             raise ValueError("metal comparison requires the same Boltz-2 starting models")
         _production(root, starts, devices)
@@ -190,12 +200,12 @@ def _metal_variant(config):
     if not metals:
         raise ValueError("no supported structural metals for the optional metal comparison")
     second = deepcopy(config)
-    kept = metals.intersection(m.upper() for m in config.system.keep_hetero)
+    kept = metals.intersection(m.strip().upper() for m in config.system.keep_hetero)
     if not config.ensemble.keep_metals and kept and kept != metals:
         raise ValueError("metal controls require all or none of the supported structural metals")
     enabled = config.ensemble.keep_metals or kept == metals
     second.ensemble.keep_metals = not enabled
-    second.system.keep_hetero = [m for m in second.system.keep_hetero if m.upper() not in metals]
+    second.system.keep_hetero = [m for m in second.system.keep_hetero if m.strip().upper() not in metals]
     return second, enabled, metals
 
 
@@ -207,11 +217,7 @@ def _compare(root, config, starts, devices, alternate, selection):
     if alternate is None:
         return
     second, enabled, metals = alternate
-    other = root / "controls" / ("without_metals" if enabled else "with_metals")
-    if config.task == "apo-to-holo":
-        # Copy only the validated prediction cache. Solvation and equilibration
-        # must run afresh for the new composition.
-        shutil.copytree(root / "boltz", other / "boltz", dirs_exist_ok=True)
+    other = _metal_workdir(root, enabled)
     expected = _model_hashes(starts) if config.task == "apo-to-holo" else None
     generate(second, other, controls="md", selection=selection, expected_models=expected)
     counterpart = json.loads((other / "controls/summary.json").read_text())
