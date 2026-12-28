@@ -116,6 +116,48 @@ def test_starts_use_distinct_ranked_models_from_one_prediction(prediction, tmp_p
     assert len(calls) == 2
 
 
+def test_retry_invalid_and_duplicate_predictions_without_mixing_ranks(prediction, tmp_path, monkeypatch):
+    legacy, calls = prediction
+    cfg = Config.from_dict({**legacy.to_dict(), "run": {}, "ensemble": {"models": 2}})
+    original = boltz._run_boltz
+
+    def faulty(directory, request, cache, seed, device):
+        original(directory, request, cache, seed, device)
+        if seed == 0:
+            folder = directory / "boltz_results_complex/predictions/complex"
+            # Leave one valid complex in the first batch. Move a ring atom
+            # out of bonding range in the others, including confidence rank 0.
+            for i in (0, 2, 3, 4):
+                path = folder / f"complex_model_{i}.cif"
+                top, xyz = read_structure(path)
+                xyz[-1, 0] += 1.0
+                with path.open("w") as handle:
+                    app.PDBxFile.writeFile(top, xyz * unit.nanometer, handle, keepIds=True)
+
+    monkeypatch.setattr(boltz, "_run_boltz", faulty)
+    work = tmp_path / "work"
+    cfg.ensemble.max_prediction_batches = 1
+    with pytest.raises(ValueError, match=r"short by 1.*connectivity"):
+        boltz.ranked_models(cfg, work, device=1)
+    assert len(calls) == 1
+    cfg.ensemble.max_prediction_batches = 2
+    models = boltz.ranked_models(cfg, work, device=1)
+    assert [(m["settings"]["seed"], m["model"]) for m in models] == [(0, 1), (1, 2)]
+    report = json.loads((work / "boltz/selection.json").read_text())
+    assert sum("connectivity" in r["reason"] for r in report["attempts"]) == 4
+    assert any(r["reason"] == "duplicate" for r in report["attempts"])
+    with monkeypatch.context() as patch:
+        patch.setattr(boltz, "_place", lambda *a: pytest.fail("unexpected re-screen of completed selection"))
+        assert boltz.ranked_models(cfg, work, device=1) == models
+    cfg.ensemble.model_index = 1
+    info = boltz.predict_complex(cfg, work / "starts/model_01", device=1)[2]
+    assert info["boltz"] == models[1] and len(calls) == 2
+    cached = work / "boltz" / models[1]["cache_key"] / models[1]["path"]
+    cached.write_text("damaged")
+    with pytest.raises(ValueError, match="manifest"):
+        boltz.ranked_models(cfg, work, device=1)
+
+
 def test_missing_boltz_executable_explains_how_to_run(prediction, tmp_path, monkeypatch):
     config, _ = prediction
 
@@ -125,6 +167,21 @@ def test_missing_boltz_executable_explains_how_to_run(prediction, tmp_path, monk
     monkeypatch.setattr(boltz.subprocess, "run", missing)
     with pytest.raises(RuntimeError, match="--boltz DIR"):
         boltz.predict_complex(config, tmp_path)
+
+
+def test_replicas_share_one_stereoisomer(prediction, tmp_path, monkeypatch):
+    legacy, _ = prediction
+    cfg = Config.from_dict({**legacy.to_dict(), "run": {}, "ensemble": {"models": 2}})
+    cfg.input.ligand_smiles = "FC(Cl)(Br)I"
+
+    def place(config, inputs, path, info, out):
+        return {"ligand_isomeric_smiles": "F[C@](Cl)(Br)I" if info["model"] == 1 else "F[C@@](Cl)(Br)I"}
+
+    monkeypatch.setattr(boltz, "_place", place)
+    models = boltz.ranked_models(cfg, tmp_path, device=1)
+    assert [m["model"] for m in models] == [2, 4]
+    report = json.loads((tmp_path / "boltz/selection.json").read_text())
+    assert "stereochemistry" in report["attempts"][1]["reason"]
 
 
 @pytest.mark.parametrize("correct, opposite, unspecified", [
@@ -154,7 +211,8 @@ def test_pose_must_match_only_explicit_smiles_stereo(prediction, tmp_path, monke
     monkeypatch.setattr(boltz, "_predict", lambda *args: (path, {}))
     for smiles in (correct, unspecified):
         config.input.ligand_smiles = smiles
-        _, sdf, _ = boltz.predict_complex(config, tmp_path)
+        _, sdf, info = boltz.predict_complex(config, tmp_path)
+        assert info["ligand_isomeric_smiles"] == Chem.MolToSmiles(molecule)
         assert Chem.MolFromMolFile(sdf).HasSubstructMatch(Chem.MolFromSmiles(correct), useChirality=True)
     config.input.ligand_smiles = opposite
     with pytest.raises(ValueError, match="stereochemistry"):
@@ -176,6 +234,37 @@ def test_invalid_inputs_fail_before_inference(prediction, tmp_path):
     assert not calls
 
 
+def test_metal_tracks_local_site_and_rejects_clash():
+    ref = app.Topology()
+    protein = ref.addChain("A")
+    for _ in range(4):
+        res = ref.addResidue("GLY", protein)
+        ref.addAtom("CA", app.Element.getBySymbol("C"), res)
+        ref.addAtom("O", app.Element.getBySymbol("O"), res)
+    metal = ref.addResidue("CA", ref.addChain("M"))
+    ref.addAtom("CA", app.Element.getBySymbol("Ca"), metal)
+    xyz = np.array([axis * d for axis in np.eye(3) for d in (0.41, 0.24)])
+    xyz = np.vstack([xyz, [2, 0, 0], [2.1, 0, 0], [0, 0, 0]])
+    shift = np.array([0.12, -0.32, 0.45])
+    moved = xyz.copy()
+    moved[:6] += shift
+    model = app.Modeller(ref, moved * unit.nanometer)
+    model.delete([metal])
+    boltz._add_hetero(model, ref, xyz, ["CA"])
+    assert model.positions[-1].value_in_unit(unit.nanometer) == pytest.approx(shift)
+    moved[7] = shift
+    model = app.Modeller(ref, moved * unit.nanometer)
+    model.delete([metal])
+    with pytest.raises(ValueError, match="clash"):
+        boltz._add_hetero(model, ref, xyz, ["CA"])
+    moved[7] = xyz[7]
+    moved[1] += [0.20, 0, 0]
+    model = app.Modeller(ref, moved * unit.nanometer)
+    model.delete([metal])
+    with pytest.raises(ValueError, match="coordination changed"):
+        boltz._add_hetero(model, ref, xyz, ["CA"])
+
+
 def test_opm_hetero_are_added_only_when_selected_in_the_reference_frame(prediction, tmp_path):
     config, _ = prediction
     topology, xyz = read_structure(config.input.protein)
@@ -184,8 +273,9 @@ def test_opm_hetero_are_added_only_when_selected_in_the_reference_frame(predicti
     chain = extras.addChain("A")
     for name, element in (("NA", "Na"), ("DUM", "O"), ("POP", "C"), ("CL", "Cl"), ("CA", "Ca")):
         extras.addAtom(name, app.Element.getBySymbol(element), extras.addResidue(name, chain))
-    ion = [1.25, 2.5, 0.33]
-    coords = np.array([ion, [0, 0, 1.5], [0.5, 0, 0], [0, 1.1, 3.], [0.1, 1.2, 0.3]])
+    # Both ions have protein donors, 0.25 nm from an exposed carbonyl O.
+    ion = [2.463, 2.085, 0.745]
+    coords = np.array([ion, [0, 0, 1.5], [0.5, 0, 0], [0, 1.1, 3.], [3.096, 3.129, 2.490]])
     model.add(extras, coords * unit.nanometer)
     path = tmp_path / "opm.pdb"
     with path.open("w") as handle:

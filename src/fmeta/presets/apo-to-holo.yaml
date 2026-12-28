@@ -3,6 +3,8 @@ task: apo-to-holo
 preset: soluble
 ensemble:
   models: 5
+  max_prediction_batches: 4  # up to five predictions per seed
+  adapt_height: true  # false keeps metad.height while adapting widths
   keep_metals: true
   pilot_ps: 100
   candidates: 10

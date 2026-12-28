@@ -3,7 +3,7 @@
 Product: generate aligned Apo or Holo protein structures in water or a lipid bilayer
 with OpenMM metadynamics. Retain the existing binding free energy workflow.
 
-## R12 — Apo and Holo structure generation (implemented in draft PR #6)
+## R12 — Apo and Holo structure generation (merged in PR #6)
 
 Directional commands handle offline Boltz-2 prediction when needed, OPM alignment,
 pilot-calibrated funnel or pocket metadynamics, five reweighted representatives,
@@ -13,6 +13,9 @@ energy ranking remains available with `ensemble: false`. See
 The earlier single-system [short GPU checks](../examples/structures/README.md#gpu-observations-on-2026-12-21)
 exercise both directions. The [5 × 100 ns trypsin results](../examples/structures/production.md)
 show weak agreement between energy rank and structural accuracy.
+The [accuracy comparison](plans/2026-12-28-apo-holo-corrections.md) covers
+issues #7–#11. Promotion requires measured accuracy gains over both the
+initial prediction and matched ordinary MD for forward runs.
 
 ## Done (2026-11-15, PR #1)
 

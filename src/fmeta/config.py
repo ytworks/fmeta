@@ -72,6 +72,7 @@ class InputConfig:
     ligand_chain: Optional[str] = None       # to pick one of several copies
     ligand_resid: Optional[str] = None
     ligand_icode: Optional[str] = None
+    ligand_residues: Optional[list[str]] = None  # RESNAME:CHAIN:RESID[:ICODE] for a single ligand
     sequence: Optional[str] = None         # FASTA file, one record per protein chain
     msa: Optional[str | dict[str, str]] = None  # local A3M or mapping of chain IDs to paired CSVs
     pocket_groups: Optional[list[list[str]]] = None  # four groups of chain:residue selectors
@@ -103,6 +104,7 @@ class EnsembleSettings:
     """Options shared by pilot dynamics, sampling and independent stability checks."""
 
     models: int = 5
+    max_prediction_batches: int = 4
     model_index: int = 0                   # assigned inside a multi-start job
     keep_metals: bool = True
     contact_k: float = 250.0
@@ -110,6 +112,7 @@ class EnsembleSettings:
     pocket_cv: str = "contacts-water"
     pilot_ps: float = 100.0
     adapt_bias: bool = True
+    adapt_height: bool = True
     candidates: int = 10
     validation_ps: float = 100.0
     validation_repeats: int = 2
@@ -120,11 +123,11 @@ class EnsembleSettings:
 
     def __post_init__(self):
         for key, lo, hi in [("models", 1, 5), ("model_index", 0, 4), ("candidates", 5, 100),
-                            ("validation_repeats", 1, 100)]:
+                            ("validation_repeats", 1, 100), ("max_prediction_batches", 1, 100)]:
             value = getattr(self, key)
             if type(value) is not int or not lo <= value <= hi:
                 raise ValueError(f"ensemble.{key} must be an integer in [{lo}, {hi}]")
-        for key in ("keep_metals", "adapt_bias"):
+        for key in ("keep_metals", "adapt_bias", "adapt_height"):
             if type(getattr(self, key)) is not bool:
                 raise ValueError(f"ensemble.{key} must be true or false")
         for key in ("contact_k", "contact_tolerance_nm", "pilot_ps", "validation_ps",
@@ -151,10 +154,21 @@ class Config:
     task: str = "binding"
     ensemble: Optional[EnsembleSettings] = None
     evaluation: Optional[str] = None       # held-out structure, opened only after selection
+    evaluation_ligand: Optional[str] = None  # independent selector in the evaluation structure
 
     def __post_init__(self):
         if self.task not in TASKS:
             raise ValueError(f"task must be one of {TASKS}")
+        if self.input.ligand_residues is not None:
+            group = self.input.ligand_residues
+            if (self.task != "holo-to-apo" or not isinstance(group, list) or not group
+                    or not all(isinstance(s, str) and s.strip() for s in group)):
+                raise ValueError("input.ligand_residues requires a nonempty list for holo-to-apo")
+            if any(getattr(self.input, f"ligand_{k}") is not None for k in ("resname", "chain", "resid", "icode")):
+                raise ValueError("do not mix ligand_residues with single-residue selection")
+        if self.evaluation_ligand is not None and (not self.evaluation or self.task != "apo-to-holo"
+                                                   or not isinstance(self.evaluation_ligand, str)):
+            raise ValueError("evaluation_ligand requires an apo-to-holo evaluation target")
         if self.ensemble is not None:
             if self.task == "binding" or self.run.walkers != 1 or self.metad.bias_factor is None:
                 raise ValueError("ensemble requires a structure task and independent WT replicas (walkers: 1)")
@@ -235,6 +249,7 @@ class Config:
             task=data.get("task", "binding"),
             ensemble=build(EnsembleSettings, options) if isinstance(options, dict) else None,
             evaluation=data.get("evaluation"),
+            evaluation_ligand=data.get("evaluation_ligand"),
             input=build(InputConfig, data.get("input")),
             system=build(SystemSettings, data.get("system")),
             membrane=None if membrane in (None, False) else build(MembraneSettings, membrane),
@@ -273,7 +288,9 @@ class Config:
 
     def to_dict(self) -> dict:
         data = dataclasses.asdict(self)
-        for key in ("ensemble", "evaluation"):
+        if data["input"]["ligand_residues"] is None:
+            del data["input"]["ligand_residues"]
+        for key in ("ensemble", "evaluation", "evaluation_ligand"):
             if data[key] is None:
                 del data[key]
         if self.task == "binding":

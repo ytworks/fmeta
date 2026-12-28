@@ -17,6 +17,7 @@ import numpy as np
 import openmm.app as app
 import openmm.unit as unit
 import yaml
+from scipy.spatial import cKDTree
 
 from .alignment import AMINO_CODES, ca_chains, check_fit_points, matched_ca, superposition
 from .inputs import _write_ligand_from_smiles, read_structure, structural_metals
@@ -179,7 +180,7 @@ def _models(directory):
     return models
 
 
-def _cached_predictions(workdir, request, settings, cache, device):
+def _cached_predictions(workdir, request, settings, cache, device, *, cached_only=False):
     """Publish only complete predictions. Never let Boltz reuse intermediate files from another run."""
     digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     root = Path(workdir).resolve() / "boltz"
@@ -189,6 +190,8 @@ def _cached_predictions(workdir, request, settings, cache, device):
         models = _models(directory)
         if json.loads((directory / "manifest.json").read_text()) != dict(settings=settings, models=models):
             raise ValueError(f"Boltz-2 cache does not match its manifest in {directory}")
+    elif cached_only:
+        raise ValueError(f"missing selected Boltz-2 batch in {directory}")
     else:
         with tempfile.TemporaryDirectory(dir=root) as temp:
             stage = Path(temp)
@@ -208,14 +211,93 @@ def _predict(workdir, request, settings, cache, device, index):
     return directory / models[index]["path"], models[index]
 
 
+def _components(topology, residues):
+    """Each covalently connected cofactor moves as one rigid body."""
+    links = {r: set() for r in residues}
+    for a, b in topology.bonds():
+        if a.residue in links and b.residue in links:
+            links[a.residue].add(b.residue)
+            links[b.residue].add(a.residue)
+    for root in residues:
+        if root in links:
+            pending, group = [root], []
+            while pending:
+                residue = pending.pop()
+                if residue in links:
+                    group.append(residue)
+                    pending.extend(links.pop(residue))
+            yield group
+
+
+def _transfer_component(group, xyz, residues, target, obstacles):
+    """Use the local backbone fit and check the original first coordination shell."""
+    atoms = [a for r in group for a in r.atoms()]
+    heavy = [a.index for a in atoms if a.element and a.element.symbol != "H"]
+    label = ", ".join(f"{r.name}:{r.chain.id}:{r.id}" for r in group)
+    if not heavy:
+        raise ValueError(f"{label} has no heavy atoms for local placement")
+    ion = len(atoms) == 1 and atoms[0].element.symbol in {"Ca", "Mg", "Mn", "Zn", "Na", "K"}
+    nearby = cKDTree(xyz[heavy])
+    anchors, partners = [], []
+    for original, predicted in residues.items():
+        matched = {a.name: a for a in predicted.atoms()}
+        backbone = [a for a in original.atoms() if a.name in ("N", "CA", "C", "O") and a.name in matched]
+        if backbone:
+            distances = nearby.query(xyz[[a.index for a in backbone]])[0]
+            anchors.extend((a.index, matched[a.name].index) for a, d in zip(backbone, distances) if d <= 0.6)
+        if ion:
+            # Distances per residue survive equivalent side chain oxygen exchanges.
+            donors = [a for a in original.atoms() if a.element and a.element.symbol in {"O", "N", "S"}]
+            if donors:
+                distance = np.min(np.linalg.norm(xyz[[a.index for a in donors]] - xyz[heavy[0]], axis=1))
+                if distance <= 0.32:
+                    contacts = [a.index for a in predicted.atoms() if a.element and a.element.symbol in {"O", "N", "S"}]
+                    partners.append((distance, contacts))
+    if len(anchors) < 3 or (ion and not partners):
+        raise ValueError(f"{label} has insufficient local support for placement")
+    before_fit, after_fit = np.asarray(anchors).T
+    check_fit_points(xyz[before_fit])
+    check_fit_points(target[after_fit])
+    rot, shift, rmsd = superposition(xyz[before_fit], target[after_fit])
+    indices = [a.index for a in atoms]
+    moved = xyz[indices] @ rot.T + shift
+    points = xyz[heavy] @ rot.T + shift
+    closest = float(cKDTree(obstacles).query(points)[0].min())
+    if closest < (0.17 if ion else 0.20):
+        raise ValueError(f"{label} clash after transfer ({closest:.3f} nm)")
+    changes = []
+    for before, donors in partners:
+        if not donors:
+            raise ValueError(f"{label} lost coordinating atoms")
+        after = float(np.linalg.norm(target[donors] - points[0], axis=1).min())
+        changes.append(abs(after - before))
+    if changes and max(changes) > 0.06:
+        raise ValueError(f"{label} coordination changed by {max(changes):.3f} nm after transfer")
+    report = dict(local_fit_atoms=len(anchors), local_rmsd_nm=rmsd, closest_nm=closest,
+                  coordinating_residues=len(changes), max_coordination_change_nm=float(max(changes, default=0)))
+    return indices, moved, points, report
+
+
 def _add_hetero(model, reference, xyz, keep_hetero):
-    """Add only named structural components, already in the Apo frame, after the fit."""
+    """Place each retained component before removing the predicted ligand from the model."""
     wanted = {name.strip().upper() for name in keep_hetero}
     wanted -= PROTEIN_RESIDUES | WATER_RESIDUES | LIPID_RESIDUES | {"DUM"}
     kept = [r for r in reference.residues() if r.name.upper() in wanted]
     if not kept:
         return []
-    extra = app.Modeller(reference, xyz * unit.nanometer)
+    mobile = ca_chains(model.topology)
+    matches = matched_ca({chain: seq for chain, (seq, _) in mobile.items()}, reference)
+    source_atoms, atoms = list(reference.atoms()), list(model.topology.atoms())
+    residues = {source_atoms[j].residue: atoms[mobile[chain][1][i]].residue for chain, i, j in matches}
+    target = np.asarray(model.positions.value_in_unit(unit.nanometer))
+    obstacles = target[[a.index for a in atoms if a.element and a.element.symbol != "H"]]
+    positions, reports = xyz.copy(), {}
+    for group in _components(reference, kept):
+        indices, moved, points, report = _transfer_component(group, xyz, residues, target, obstacles)
+        positions[indices] = moved
+        obstacles = np.vstack([obstacles, points])
+        reports.update(dict.fromkeys(group, report))
+    extra = app.Modeller(reference, positions * unit.nanometer)
     extra.delete([r for r in reference.residues() if r not in kept])
     # Blank chain IDs cannot be written as unquoted mmCIF fields. A coincident
     # chain/residue ID can merge an ion with the end of the predicted protein.
@@ -227,7 +309,8 @@ def _add_hetero(model, reference, xyz, keep_hetero):
                 chain.id += "_"
         used.add(chain.id)
     model.add(extra.topology, extra.positions)
-    return [dict(chain=r.chain.id.strip(), resname=r.name, resid=r.id, icode=r.insertionCode.strip()) for r in kept]
+    return [dict(chain=r.chain.id.strip(), resname=r.name, resid=r.id, icode=r.insertionCode.strip(), **reports[r])
+            for r in kept]
 
 
 def _validated_inputs(config):
@@ -246,11 +329,15 @@ def _validated_inputs(config):
     return molecule, reference, xyz, sequences, matches
 
 
+def _ligand_chain(sequences):
+    return next((c for c in "L" + string.ascii_uppercase if c not in sequences), "LIG")
+
+
 def _request(config, sequences):
     source = config.input
     paths, msas = _local_msas(source.msa, sequences)
     cache, assets = _model_cache()
-    ligand_id = next((c for c in "L" + string.ascii_uppercase if c not in sequences), "LIG")
+    ligand_id = _ligand_chain(sequences)
     entities = [dict(protein=dict(id=chain, sequence=seq, msa=paths[chain])) for chain, seq in sequences.items()]
     entities.append(dict(ligand=dict(id=ligand_id, smiles=source.ligand_smiles)))
     settings = dict(version=VERSION, seed=config.run.seed, diffusion_samples=SAMPLES, msa_sha256=msas,
@@ -260,26 +347,121 @@ def _request(config, sequences):
 
 
 def ranked_models(config, workdir, device=None) -> list[dict]:
-    """Populate the root cache once before preparing individual starts in confidence order."""
-    _, _, _, sequences, _ = _validated_inputs(config)
-    _, models = _cached_predictions(workdir, *_request(config, sequences), device)
-    return models
+    """Validate batches once in the parent, before launching independent starting models."""
+    inputs = _validated_inputs(config)
+    request, initial, cache = _request(config, inputs[3])
+    needed = min(config.ensemble.models, config.run.replicas)
+    limit = config.ensemble.max_prediction_batches
+    accepted, attempts, seen = [], [], set()
+    isomer = None
+    path = Path(workdir) / "boltz/selection.json"
+    identity = dict(request=initial, reference_sha256=_sha256(Path(config.input.protein)), needed=needed)
+    # A matched metal control deliberately uses the same starts. Each worker
+    # must still check placement for the requested composition before solvation.
+    if path.is_file():
+        prior = json.loads(path.read_text())
+        if (prior.get("complete") and prior.get("identity") == identity
+                and len(prior["attempts"]) <= SAMPLES * limit):
+            return [model for _, model in _selected(workdir, request, initial, cache, prior)]
+    for batch in range(limit):
+        settings = dict(initial, seed=(initial["seed"] + batch) % 2**32)
+        directory, models = _cached_predictions(workdir, request, settings, cache, device)
+        # Cache/inference failures propagate. Only unsuitable predictions are retried.
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            for rank, model in enumerate(models):
+                row = dict(seed=settings["seed"], rank=rank, model=model["model"],
+                           cache_key=model["cache_key"], sha256=model["sha256"], confidence=model["confidence_score"],
+                           slot=None, reason="")
+                attempts.append(row)
+                if model["sha256"] in seen:
+                    row["reason"] = "duplicate"
+                    continue
+                try:
+                    placed = _place(config, inputs, directory / model["path"], model, Path(tmp))
+                except ValueError as error:
+                    row["reason"] = str(error)
+                    continue
+                # A SMILES with unspecified stereocentres can allow several
+                # compounds. All replicas must simulate the same one.
+                row["isomer"] = placed["ligand_isomeric_smiles"]
+                if isomer is None:
+                    isomer = row["isomer"]
+                elif isomer != row["isomer"]:
+                    row["reason"] = "ligand stereochemistry differs from first valid model"
+                    continue
+                seen.add(model["sha256"])
+                if len(accepted) == needed:
+                    row["reason"] = "quota filled"
+                    continue
+                row["slot"] = len(accepted)
+                accepted.append(model)
+        # Each successful batch is durable even if the next inference is interrupted.
+        progress = dict(identity=identity, complete=len(accepted) == needed, attempts=attempts)
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(progress, indent=2, allow_nan=False) + "\n")
+        temp.replace(path)
+        if progress["complete"]:
+            return accepted
+    reasons = "; ".join(dict.fromkeys(row["reason"] for row in attempts if row["reason"]))
+    raise ValueError(f"Boltz-2 after {limit} batches: short by {needed - len(accepted)} valid models. "
+                     f"{reasons}. See {path}")
+
+
+def _selected(root, request, initial, cache, plan):
+    """Read the frozen slot → (seed, confidence rank) mapping without running inference."""
+    starts = []
+    seen = set()
+    for i, row in enumerate(plan["attempts"]):
+        batch, rank = divmod(i, SAMPLES)
+        if rank == 0:
+            settings = dict(initial, seed=(initial["seed"] + batch) % 2**32)
+            directory, models = _cached_predictions(root, request, settings, cache, None, cached_only=True)
+        info = models[rank]
+        if (row["rank"] != rank or row["seed"] != settings["seed"]
+                or any(row[k] != info[k] for k in ("model", "cache_key", "sha256"))):
+            raise ValueError("selected Boltz-2 model differs from cached prediction")
+        if row["slot"] is not None:
+            if row["slot"] != len(starts) or row["reason"] or row["sha256"] in seen:
+                raise ValueError("invalid Boltz-2 model selection")
+            starts.append((directory / info["path"], info))
+            seen.add(info["sha256"])
+    if not plan["complete"] or len(starts) != plan["identity"]["needed"] or len(plan["attempts"]) % SAMPLES:
+        raise ValueError("incomplete Boltz-2 model selection")
+    return starts
 
 
 def predict_complex(config, workdir, device=None) -> tuple[str, str, dict]:
     """Place one ranked complex in the reference frame, writing only this start's inputs."""
-    source = config.input
-    molecule, reference, xyz, sequences, matches = _validated_inputs(config)
-    from rdkit import Chem
-
-    target = xyz[[atom for _, _, atom in matches]]
-    request, settings, cache = _request(config, sequences)
-    ligand_id = settings["ligand_chain"]
+    inputs = _validated_inputs(config)
+    request, settings, cache = _request(config, inputs[3])
     index = config.ensemble.model_index if config.ensemble else 0
     root = Path(workdir)
     if config.ensemble and root.parent.name == "starts" and root.name == f"model_{index:02d}":
-        root = root.parent.parent
-    path, info = _predict(root, request, settings, cache, device, index)
+        parent = root.parent.parent
+        plan = json.loads((parent / "boltz/selection.json").read_text())
+        if (plan["identity"]["reference_sha256"] != _sha256(Path(config.input.protein))
+                or plan["identity"]["request"] != settings or index >= plan["identity"]["needed"]):
+            raise ValueError("selected Boltz-2 models do not match this start")
+        path, info = _selected(parent, request, settings, cache, plan)[index]
+    else:
+        path, info = _predict(root, request, settings, cache, device, index)
+    out = root / "inputs"
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        metadata = _place(config, inputs, path, info, Path(tmp))
+        for name in ("protein.cif", "ligand.sdf"):
+            (Path(tmp) / name).replace(out / name)
+    return str(out / "protein.cif"), str(out / "ligand.sdf"), metadata
+
+
+def _place(config, inputs, path, info, out):
+    """Share exact chemistry and placement checks between screening and preparation."""
+    from rdkit import Chem
+
+    source = config.input
+    molecule, reference, xyz, sequences, matches = inputs
+    target = xyz[[atom for _, _, atom in matches]]
+    ligand_id = _ligand_chain(sequences)
     topology, positions = read_structure(path)
     mobile = ca_chains(topology)
     if {key: seq for key, (seq, _) in mobile.items()} != sequences:
@@ -291,34 +473,30 @@ def predict_complex(config, workdir, device=None) -> tuple[str, str, dict]:
     check_fit_points(positions[indices])
     rotation, translation, rmsd = superposition(positions[indices], target)
     aligned = positions @ rotation.T + translation
-    out = Path(workdir) / "inputs"
-    out.mkdir(parents=True, exist_ok=True)
     protein, ligand = out / "protein.cif", out / "ligand.sdf"
     atoms = list(ligands[0].atoms())
-    with tempfile.TemporaryDirectory(dir=out) as stage:
-        posed = Path(stage) / "ligand.sdf"
-        _write_ligand_from_smiles(posed, config.system.ligand_resname, [a.element.symbol for a in atoms],
-                                  aligned[[a.index for a in atoms]], source.ligand_smiles)
-        # The template assigns bond orders. Verify any stereochemistry specified
-        # by the user against the actual 3D geometry sent to the force field.
-        pose = Chem.MolFromMolFile(str(posed), removeHs=False)
-        if pose is None:
-            raise ValueError("could not read the Boltz-2 ligand pose")
-        # SDF's unspecified double-bond marker would otherwise block 3D assignment.
-        Chem.RemoveStereochemistry(pose)
-        Chem.AssignStereochemistryFrom3D(pose, replaceExistingTags=True)
-        if not pose.HasSubstructMatch(molecule, useChirality=True):
-            raise ValueError("Boltz-2 ligand stereochemistry does not match ligand_smiles")
-        posed.write_text(Chem.MolToMolBlock(pose) + "$$$$\n")
-        posed.replace(ligand)
+    _write_ligand_from_smiles(ligand, config.system.ligand_resname, [a.element.symbol for a in atoms],
+                              aligned[[a.index for a in atoms]], source.ligand_smiles)
+    # The template assigns bond orders. Verify any stereochemistry specified
+    # by the user against the actual 3D geometry sent to the force field.
+    pose = Chem.MolFromMolFile(str(ligand), removeHs=False)
+    if pose is None:
+        raise ValueError("could not read the Boltz-2 ligand pose")
+    # SDF's unspecified double-bond marker would otherwise block 3D assignment.
+    Chem.RemoveStereochemistry(pose)
+    Chem.AssignStereochemistryFrom3D(pose, replaceExistingTags=True)
+    if not pose.HasSubstructMatch(molecule, useChirality=True):
+        raise ValueError("Boltz-2 ligand stereochemistry does not match ligand_smiles")
+    ligand.write_text(Chem.MolToMolBlock(pose) + "$$$$\n")
     model = app.Modeller(topology, aligned * unit.nanometer)
-    model.delete(ligands)
     metals = structural_metals(reference) if config.ensemble and config.ensemble.keep_metals else []
     kept = _add_hetero(model, reference, xyz, [*config.system.keep_hetero, *metals])
+    model.delete([r for r in model.topology.residues() if r.chain.id == ligand_id])
     with protein.open("w") as handle:
         app.PDBxFile.writeFile(model.topology, model.positions, handle, keepIds=True)
     metadata = dict(boltz=info, reference_sha256=_sha256(Path(source.protein)), matched_ca=len(indices),
+                    ligand_isomeric_smiles=Chem.MolToSmiles(Chem.RemoveHs(pose)),
                     rotation=rotation.tolist(), translation_nm=translation.tolist(), rmsd_nm=rmsd, kept_hetero=kept)
     if metals:
         metadata["structural_metals"] = metals
-    return str(protein), str(ligand), metadata
+    return metadata

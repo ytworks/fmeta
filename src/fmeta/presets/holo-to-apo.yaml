@@ -5,12 +5,15 @@ ensemble:
   pocket_cv: contacts-water  # alternatively torsion-rg, or widths for manual pocket_groups
   keep_metals: true
   pilot_ps: 100
+  adapt_height: true  # false keeps metad.height while adapting widths
   candidates: 10
   validation_ps: 100
   validation_repeats: 2
 input:
   complex: holo.pdb
   ligand_resname: BEN
+  # Replace all single-residue selectors for a multi-residue ligand:
+  # ligand_residues: ["GLC:B:1", "GLC:B:2"]
   # ligand_chain: A
   # ligand_resid: "401"
   # ligand_icode: B

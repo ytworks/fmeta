@@ -27,9 +27,10 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 
 ## Current Status
 
-R12 in draft PR #6. FM-D19 amended. Both GPU gates and the short and 5 × 100 ns
-ensemble workflows passed on 9e1e31f. All three are exploratory. Neither
-trypsin direction beat the input. See examples/structures/ensemble-production.md.
+R12 merged in PR #6 (421f9bc). FM-D19 amended for #7–#11. New GPU gates,
+long controls and independent accuracy are pending. Historical trials on
+9e1e31f were exploratory. Neither trypsin direction beat the input, and no
+forward system beat the initial predictions. See examples/structures/.
 Earlier GPU checks covered single-system energy ranking. Offline Boltz-2
 produced five 2PTN complexes. Both trypsin tasks and
 OPM 5MZJ with 484 POPC completed 5 × 100 ns with cuPotential. All 15 exports
@@ -105,6 +106,15 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   for CUDA 13.4 (FM-D13, fifth amendment).
 
 ## Change Log
+
+### 2026-12-28 — [amendment] R12 structure accuracy and repeatable comparisons
+- What: bounded Boltz batches, local metal placement, connected ligands, seeded dynamics,
+  chain imaging, height control, multi-device scheduling, symmetric pose and contact checks,
+  explicit re-selection, experimental MBAR, ESS, opening and crossWT, matched control reports.
+- Why: the old forward selections lost accuracy and reverse selections missed open frames.
+  Require forward gains over both Boltz and MD. Keep the default selector pending evidence.
+- Verified: offline CPU replay of trypsin and three protein pairs. GPU tests not run here.
+- Refs: #7–#11, FM-D19, docs/plans/2026-12-28-apo-holo-corrections.md, examples/structures/*-audit.md.
 
 ### 2026-12-22 — [progress] R12, three production ensembles
 - What: Ran 15 independent 100 ns replicas on 9e1e31f. All 15 exports passed stability checks and independent replay. Matched-site trypsin RMSDs decreased versus earlier exports, but none beat the input.

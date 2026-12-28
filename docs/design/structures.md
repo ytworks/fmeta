@@ -16,7 +16,7 @@ free energy. The two new tasks keep the same production defaults of five indepen
 oriented by OPM. Align the predicted protein and ligand together before adding lipid.
 Keep the original reference for the final Cα fit.
 
-- Apo to Holo uses local MSAs and SMILES in Boltz-2. Only the fit uses Apo coordinates.
+- Apo to Holo uses local MSAs and SMILES in Boltz-2. The Apo coordinates define the reference frame and retained components.
   Pool frames with heavy-atom contact to the original site inside the funnel pocket.
 - Holo to Apo removes the specified ligand before parameterisation. Its contacts
   define a fixed site. Divide the site's Cα atoms at the mean along each of the first
@@ -73,8 +73,8 @@ the coordinates before replacing any prior results.
 Status: Accepted. [Short GPU checks](../../examples/structures/README.md#gpu-checks-of-the-ensemble-workflow) exercised the default workflows. The [5 × 100 ns trials](../../examples/structures/ensemble-production.md) reduced mean deviations relative to earlier exports. Neither trypsin direction improved on the input. General accuracy remains open.
 
 The direction determines the command, inputs and model requirements. For forward
-ensembles, prepare the selected Boltz-2 models separately in confidence order
-after one offline prediction. Each model has its own identity, topology, box,
+ensembles, prepare the selected Boltz-2 models separately in batch order,
+then by confidence within each batch. Each model has its own identity, topology, box,
 solvent, contact list and equilibration. Absolute potential energies across such
 systems cannot be pooled. During heating and release a weak flat-bottom distance
 restraint protects the closest predicted contact to each contacting residue.
@@ -124,7 +124,7 @@ The recorded physical potential is retained for provenance.
 
 For the forward task require `lower ≤ s ≤ inflection`, a heavy-atom contact
 under 0.45 nm to the original site, zero wall energy and the configured minimum
-fraction of predicted pairs within 0.5 nm. The zero-wall condition limits the
+fraction of initially contacting residues with a heavy-atom contact within 0.5 nm. The zero-wall condition limits the
 claim to that subset. Reverse runs have no ligand or wall. Use the latter half
 of each trajectory unless fewer than five eligible frames remain across all
 runs. In that case report the fallback to the whole trajectory. Normalise
@@ -147,7 +147,7 @@ Restart each candidate with fresh velocities in unbiased NPT, removing the
 sampling bias, funnel and temporary restraints. By default both 100 ps repeats
 must have mean pocket Cα RMSD at most 0.25 nm after a global fit to the
 candidate. Forward runs also require at least 70% of snapshots in each repeat
-to retain at least 30% of predicted pairs and show ligand pose RMSD at most
+to retain at least 30% of initially contacting residues and show ligand pose RMSD at most
 0.3 nm. Prioritise passing candidates when minimising the mean distance to
 the nearest of five representatives. Flag any supplements needed to reach five.
 Order by pass status and then by assigned weight. The exported coordinates
@@ -170,7 +170,102 @@ changes below 0.01 nm baseline RMSD.
 The optional ordinary MD control starts from the same equilibrated state with
 fresh velocities. Compare raw, unfiltered frame averages at matched production
 length and frame count. Record any step offset caused by rounding. Here a
-retained residue means any heavy-atom contact under 0.45 nm, a broader test
-than preserving a particular predicted atom pair. A metal comparison repeats
+retained residue means any heavy-atom contact under 0.45 nm. A metal comparison repeats
 both arms with the other composition and newly equilibrated solvent. These
 comparisons describe sampled behaviour and do not enter the ranking.
+
+### FM-D19 amendment — Accuracy and reproducible selection (2026-12-28)
+
+Status: Accepted for implementation. GPU verification and independent
+validation are pending. Issues #7–#11. See the [evaluation protocol](../plans/2026-12-28-apo-holo-corrections.md).
+
+The primary objective is accuracy against the original experimental endpoint.
+No forward selection change is promoted without improvement over both raw
+Boltz-2 predictions and matched ordinary MD. The historical tests failed to
+show that improvement. The default remains TP, equal contributions from
+represented trajectories, automatic window and WT medoids. Excluding invalid
+frames and correcting chemical equivalences apply to every method.
+
+#### Inputs, state identity and execution
+
+- Predict in bounded offline batches. Accept the first distinct models with
+  valid connectivity, stereochemistry and placement, breaking ties by the
+  recorded model order. Keep one stereoisomer across starts. Log every attempted
+  prediction and reuse verified batches. Limit seed changes to prediction
+  retries. A metal control uses the same selected predictions.
+- Move each retained component using a fit to at least three noncollinear
+  matched backbone atoms within 0.6 nm. Reject heavy-atom distances under
+  0.17 nm for supported monatomic ions or 0.20 nm otherwise. Check the
+  nearest donor per initially coordinating residue within 0.32 nm and reject
+  changes above 0.06 nm. These are input screens with no energy model.
+- Reverse ligand selection can identify a free amino acid or one explicitly
+  connected set of residues. Exclude removed residues from protein alignment.
+  Reject unresolved selections and external covalent links.
+- Reassemble disconnected protein chains using the initial short-contact tree
+  for nonperiodic pocket geometry, including the equilibrated state and
+  trajectory readback. On the tested OpenMM version the outer context already
+  groups the chains linked by the inner CV forces. Test this explicitly, with
+  water separate. Keep the existing periodic local water term.
+- Derive independent streams from the configured seeds and start or replica
+  indices. Zero retains automatic MD seeding. Preserve the requested height
+  with `adapt_height: false` while adapting widths. Record the requested and
+  applied bias, interval and pilot seed. Compare heights on separate runs.
+- Use the existing job scheduler for independent starts, candidate challenges
+  and ordinary MD replicas. The parent verifies identities and publishes the
+  combined result. An interrupted candidate can reuse individual complete
+  repeats. A validation key covers the actual frame, box, start system, seed,
+  pocket, duration and recorded backend. Old forward scalar traces cannot
+  provide symmetry-aware displacements and are ineligible for reuse.
+
+#### Numerical controls
+
+Replay the entire bias history even when a frame falls outside its grid.
+Exclude such snapshots from estimation and selection. Count excursions
+among both hills and saved frames. Truncating an integral to visited bins
+would make it depend on the observed path. The full-grid TP approximation
+remains sensitive to the size of low-bias regions at finite times. It does
+not establish a stationary density there. Do not add an extra wall factor
+to a free-energy estimate that already samples the restrained system.
+
+As a sensitivity check, fit sliced MBAR on in-grid frames separately within
+each trajectory and time window. Use occupied slices from a uniform partition
+of about 250 ps, capped at 300, and evaluate their midpoint biases including
+all earlier deposits. This avoids integrating unvisited grid volume. It still
+assumes overlap and a slowly varying bias. Condition on the same wall, pocket
+and contact criteria, then normalise. In the ESS arm mix each contributing
+trajectory in proportion to `1 / sum(p_i²)` for its conditional frame weights.
+This limits the effect of a singleton when other replicas have support, but
+can concentrate mass in one trajectory. Report the actual shares. Neither
+ESS nor relative model populations are corrected for time correlation.
+
+#### Selection and scoring
+
+The experimental reverse opening shortlist keeps five WT medoids. Split
+the prepared pocket Cα atoms at the mean along their first principal axis.
+Rank frames by increasing separation of those groups, decreasing contacts
+and increasing hydration. In the highest combined quartile take up to one
+weighted medoid per trajectory, visiting the best ranks first. Fill vacant
+slots from the ten WT medoids. Pocket separation is a proxy for opening,
+which can miss a hinge motion outside the site. Validate all new candidates.
+
+CrossWT exhaustively compares five-member subsets of passing candidates
+from a pool of at most ten. Minimise weighted nearest-representative distance
+excluding representatives from the frame's own trajectory. Charge the
+maximum pair distance plus 0.1 nm for a missing alternative. Report the WT
+and crossWT frame IDs, times and overlap. CrossWT requires at least two
+contributing trajectories among passing candidates.
+
+Use the nearest periodic ligand image and minimise pose error over allowed
+heavy-atom graph symmetries, retaining stereochemistry and terminal resonance
+equivalence. Apply the protein's rigid transform to both partners. Only the
+auxiliary pocket-fit statistic changes the alignment. Report the nearest
+starting pose and cross-trajectory residue agreement as diagnostic data.
+An initially incorrect pose may attract every replica.
+
+Publish the five protein PDBs with paired ligand SDFs before reading the
+evaluation target. Use the common Cα set for fitting. For forward evaluation
+with an observed ligand define the site by its 0.45 nm experimental contacts.
+For reverse evaluation retain the site of the removed ligand. Score every
+stage and both endpoints on the same matched residues. The expected mean
+of a uniform five-member subset equals the mean of all passing candidates,
+and is undefined with fewer than five passes.

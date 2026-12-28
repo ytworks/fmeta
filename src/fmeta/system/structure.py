@@ -56,7 +56,14 @@ def checked_meta(out, config, *, check_inputs=False):
     if meta.get("task", "binding") != config.task:
         raise ValueError("task differs from the prepared system, use a new work directory")
     if config.task != "binding":
-        if (meta["spec"] != _spec(config) or meta["structure_id"] != structure_id(out, meta)
+        expected = _spec(config)
+        # Older identities predate the new settings. Keep their original hash
+        # valid only when the caller requests the equivalent defaults.
+        for name, default in (("max_prediction_batches", 4), ("adapt_height", True)):
+            if (expected.get("ensemble", {}).get(name) == default
+                    and name not in meta["spec"].get("ensemble", {})):
+                del expected["ensemble"][name]
+        if (meta["spec"] != expected or meta["structure_id"] != structure_id(out, meta)
                 or (check_inputs and meta["sources"] != _sources(config))):
             raise ValueError("inputs or prepared system changed, use a new work directory")
     return meta
@@ -129,7 +136,9 @@ def prepare_structure(config, workdir, platform, properties, device):
         if source.protein or source.ligand or source.sequence or source.msa:
             raise ValueError("holo-to-apo takes a Holo complex and ligand selection")
         protein, residues, provenance = inputs.remove_ligand(source, workdir / "inputs")
-        reference, ligand = source.complex, None
+        # A free amino acid can contribute an extra Cα to the chain being aligned.
+        amino_ligand = any(r["resname"].upper() in AMINO_CODES for r in provenance["removed_ligands"])
+        reference, ligand = protein if amino_ligand else source.complex, None
         if config.ensemble and config.ensemble.keep_metals:
             topology, _ = inputs.read_structure(protein)
             provenance["structural_metals"] = inputs.structural_metals(topology)
@@ -153,5 +162,14 @@ def prepare_structure(config, workdir, platform, properties, device):
     prepared.report.info.update(task=config.task, source=provenance, matched_ca=len(indices))
     info = dict(task=config.task, spec=_spec(config), sources=_sources(config),
                 fit_atoms=indices, reference_xyz_nm=target, **site)
+    if config.ensemble and ligand:
+        from rdkit import Chem
+        pose = Chem.MolFromMolFile(str(ligand))
+        atoms = list(prepared.topology.atoms())
+        elements = [atoms[i].element.symbol for i in prepared.selection.heavy_atoms("ligand")]
+        if pose is None or [atom.GetSymbol() for atom in pose.GetAtoms()] != elements:
+            raise ValueError("Boltz-2 pose and prepared ligand have different heavy atoms")
+        info.update(ligand_molblock=Chem.MolToMolBlock(pose), boltz_protein_sha256=_digest(protein),
+                    boltz_ligand_sha256=_digest(ligand))
     prepared.meta = info
     return prepared, info
