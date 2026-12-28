@@ -176,8 +176,9 @@ comparisons describe sampled behaviour and do not enter the ranking.
 
 ### FM-D19 amendment — Accuracy and reproducible selection (2026-12-28)
 
-Status: Accepted for implementation. GPU verification and independent
-validation are pending. Issues #7–#11. See the [evaluation protocol](../plans/2026-12-28-apo-holo-corrections.md).
+Status: Accepted for implementation. Shared CUDA checks passed on efc6c76.
+Dedicated GPU gates and independent accuracy validation are pending.
+Issues #7–#11. See the [evaluation protocol](../plans/2026-12-28-apo-holo-corrections.md).
 
 The primary objective is accuracy against the original experimental endpoint.
 No forward selection change is promoted without improvement over both raw

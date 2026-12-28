@@ -27,9 +27,9 @@ ligand and bias the site for Holo to Apo. Keep binding free energy as a compatib
 
 ## Current Status
 
-R12 merged in PR #6 (421f9bc). FM-D19 amended for #7–#11. New GPU gates,
-long controls and independent accuracy are pending. Historical trials on
-9e1e31f were exploratory. Neither trypsin direction beat the input, and no
+R12 merged in PR #6 (421f9bc). FM-D19 amended for #7–#11. Shared CUDA checks passed
+on efc6c76. Dedicated GPU gates, long controls and independent accuracy remain pending.
+In exploratory trials on 9e1e31f, neither trypsin direction beat the input, and no
 forward system beat the initial predictions. See examples/structures/.
 Earlier GPU checks covered single-system energy ranking. Offline Boltz-2
 produced five 2PTN complexes. Both trypsin tasks and
@@ -106,6 +106,15 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
   for CUDA 13.4 (FM-D13, fifth amendment).
 
 ## Change Log
+
+### 2026-12-28 — [progress] Shared GPU checks for the directional workflows
+- What: On efc6c76 in the official Docker image, all 25 GPU tests and all 19 items of
+  `fmeta check` per backend passed on CUDA with no skips. On two RTX PRO 6000 GPUs,
+  cuPotential and OpenMM each restored one missing repeat in a synthetic re-selection,
+  preserving the other 19 repeats and both production checkpoints.
+- Why: Verify parallel execution and recovery without measuring structure accuracy.
+  All eight GPUs had other jobs. The formal records require two idle GPUs and remain pending.
+- Refs: #11, FM-D19, tests/test_directional_dynamics.py, docs/gpu-runbook.md.
 
 ### 2026-12-28 — [progress] CPU checks and historical accuracy
 - What: official Docker CPU suite passed (325), including paired re-selection with a missing
