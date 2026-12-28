@@ -20,6 +20,7 @@ import openmm as mm
 import openmm.app as app
 import openmm.unit as unit
 
+from ..analysis.conformations import assemble_chains, image_links
 from ..funnel.geometry import KB
 from ..system.builder import Prepared, add_barostat
 
@@ -69,6 +70,30 @@ def block_means(area, height, sample_ps: float, blocks: int = 10) -> list:
 
 def _clone(system: mm.System) -> mm.System:
     return mm.XmlSerializer.deserialize(mm.XmlSerializer.serialize(system))
+
+
+def model_seed(seed, ensemble):
+    """Use the production start offset for all stages, retaining 0 for automatic seeding."""
+    if seed and ensemble:
+        return (seed - 1 + 10_000_019 * ensemble.model_index) % 2147483646 + 1
+    return seed
+
+
+def assemble_pocket(context, prepared, state=None):
+    """Rejoin disconnected chains before nonperiodic pocket observables see the coordinates.
+
+    Equilibration may move chains to distinct images before the pocket force is installed.
+    Only translate whole chains, leaving velocities and the independent solvent images alone.
+    """
+    if "pocket" not in prepared.meta:
+        return
+    links = image_links(prepared)
+    if links:
+        if state is None:
+            state = context.getState(getPositions=True)
+        xyz = state.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
+        cell = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.nanometer)
+        context.setPositions(assemble_chains(xyz, cell, links) * unit.nanometer)
 
 
 def _add_contact_restraints(system: mm.System, prepared: Prepared) -> None:
@@ -145,7 +170,10 @@ def equilibrate(prepared: Prepared, platform: mm.Platform, properties: Optional[
     simulation = app.Simulation(prepared.topology, nvt, integrator(10.0), platform, properties)
     simulation.context.setPositions(prepared.positions * unit.nanometer)
     simulation.minimizeEnergy(maxIterations=settings.minimize_iterations)
-    simulation.context.setVelocitiesToTemperature(10.0 * unit.kelvin)
+    if settings.seed:
+        simulation.context.setVelocitiesToTemperature(10.0 * unit.kelvin, settings.seed)
+    else:
+        simulation.context.setVelocitiesToTemperature(10.0 * unit.kelvin)
     n_heat = max(1, int(round(settings.heating_ps / dt)))
     chunks = min(50, n_heat)
     for chunk in range(chunks):
@@ -158,7 +186,7 @@ def equilibrate(prepared: Prepared, platform: mm.Platform, properties: Optional[
     # -- constant pressure: release the restraints, then run free ---------------
     npt = _clone(prepared.system)
     _add_position_restraints(npt, prepared, settings.restraint_k)
-    add_barostat(npt, temperature, prepared.settings.pressure, prepared.membrane)
+    add_barostat(npt, temperature, prepared.settings.pressure, prepared.membrane, seed=settings.seed)
     simulation = app.Simulation(prepared.topology, npt, integrator(temperature), platform, properties)
     simulation.context.setState(state)
     n_release = max(1, int(round(settings.release_ps / dt / max(1, len(settings.release_factors)))))
@@ -182,6 +210,7 @@ def equilibrate(prepared: Prepared, platform: mm.Platform, properties: Optional[
         vectors = energy.getPeriodicBoxVectors().value_in_unit(unit.nanometer)
         area.append(vectors[0][0] * vectors[1][1])
         height.append(vectors[2][2])
+    assemble_pocket(simulation.context, prepared)
     state = simulation.context.getState(getPositions=True, getVelocities=True)
     box = np.diag(np.array(state.getPeriodicBoxVectors().value_in_unit(unit.nanometer)))
     result = EquilibrationResult(state, float(np.mean(wall)), float(np.max(wall)), box)

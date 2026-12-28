@@ -200,7 +200,7 @@ def remap_funnel(funnel: Funnel, old_positions: np.ndarray, new_positions: np.nd
 
 
 def add_barostat(system: mm.System, temperature: float, pressure: float, membrane: bool,
-                 frequency: int = 25) -> None:
+                 frequency: int = 25, *, seed: int = 0) -> None:
     """Isotropic barostat, or a semi-isotropic tensionless one for membranes."""
     if membrane:
         barostat = mm.MonteCarloMembraneBarostat(
@@ -209,6 +209,8 @@ def add_barostat(system: mm.System, temperature: float, pressure: float, membran
             frequency)
     else:
         barostat = mm.MonteCarloBarostat(pressure * unit.bar, temperature * unit.kelvin, frequency)
+    if seed:
+        barostat.setRandomNumberSeed(seed)
     system.addForce(barostat)
 
 
