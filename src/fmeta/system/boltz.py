@@ -352,10 +352,10 @@ def ranked_models(config, workdir, device=None) -> list[dict]:
     request, initial, cache = _request(config, inputs[3])
     needed = min(config.ensemble.models, config.run.replicas)
     limit = config.ensemble.max_prediction_batches
-    accepted, attempts, seen = [], [], set()
+    accepted, attempts, seen, geometries = [], [], set(), set()
     isomer = None
     path = Path(workdir) / "boltz/selection.json"
-    identity = dict(request=initial, reference_sha256=_sha256(Path(config.input.protein)), needed=needed)
+    identity = dict(version=2, request=initial, reference_sha256=_sha256(Path(config.input.protein)), needed=needed)
     # A matched metal control deliberately uses the same starts. Each worker
     # must still check placement for the requested composition before solvation.
     if path.is_file():
@@ -381,6 +381,10 @@ def ranked_models(config, workdir, device=None) -> list[dict]:
                 except ValueError as error:
                     row["reason"] = str(error)
                     continue
+                row["coordinates_sha256"] = placed["coordinates_sha256"]
+                if row["coordinates_sha256"] in geometries:
+                    row["reason"] = "duplicate"
+                    continue
                 # A SMILES with unspecified stereocentres can allow several
                 # compounds. All replicas must simulate the same one.
                 row["isomer"] = placed["ligand_isomeric_smiles"]
@@ -390,6 +394,7 @@ def ranked_models(config, workdir, device=None) -> list[dict]:
                     row["reason"] = "ligand stereochemistry differs from first valid model"
                     continue
                 seen.add(model["sha256"])
+                geometries.add(row["coordinates_sha256"])
                 if len(accepted) == needed:
                     row["reason"] = "quota filled"
                     continue
@@ -410,7 +415,7 @@ def ranked_models(config, workdir, device=None) -> list[dict]:
 def _selected(root, request, initial, cache, plan):
     """Read the frozen slot → (seed, confidence rank) mapping without running inference."""
     starts = []
-    seen = set()
+    seen, geometries = set(), set()
     for i, row in enumerate(plan["attempts"]):
         batch, rank = divmod(i, SAMPLES)
         if rank == 0:
@@ -421,10 +426,12 @@ def _selected(root, request, initial, cache, plan):
                 or any(row[k] != info[k] for k in ("model", "cache_key", "sha256"))):
             raise ValueError("selected Boltz-2 model differs from cached prediction")
         if row["slot"] is not None:
-            if row["slot"] != len(starts) or row["reason"] or row["sha256"] in seen:
+            if (row["slot"] != len(starts) or row["reason"] or row["sha256"] in seen
+                    or not row.get("coordinates_sha256") or row["coordinates_sha256"] in geometries):
                 raise ValueError("invalid Boltz-2 model selection")
             starts.append((directory / info["path"], info))
             seen.add(info["sha256"])
+            geometries.add(row["coordinates_sha256"])
     if not plan["complete"] or len(starts) != plan["identity"]["needed"] or len(plan["attempts"]) % SAMPLES:
         raise ValueError("incomplete Boltz-2 model selection")
     return starts
@@ -494,7 +501,11 @@ def _place(config, inputs, path, info, out):
     model.delete([r for r in model.topology.residues() if r.chain.id == ligand_id])
     with protein.open("w") as handle:
         app.PDBxFile.writeFile(model.topology, model.positions, handle, keepIds=True)
+    # Compare predicted coordinates in the common Apo frame at 0.0001 Å resolution.
+    # File hashes protect the original bytes, including changing headers and confidence metadata.
+    geometry = np.rint(aligned * 1e5).astype("<i8")
     metadata = dict(boltz=info, reference_sha256=_sha256(Path(source.protein)), matched_ca=len(indices),
+                    coordinates_sha256=hashlib.sha256(geometry.tobytes()).hexdigest(),
                     ligand_isomeric_smiles=Chem.MolToSmiles(Chem.RemoveHs(pose)),
                     rotation=rotation.tolist(), translation_nm=translation.tolist(), rmsd_nm=rmsd, kept_hetero=kept)
     if metals:

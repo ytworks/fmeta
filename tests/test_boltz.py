@@ -123,8 +123,8 @@ def test_retry_invalid_and_duplicate_predictions_without_mixing_ranks(prediction
 
     def faulty(directory, request, cache, seed, device):
         original(directory, request, cache, seed, device)
+        folder = directory / "boltz_results_complex/predictions/complex"
         if seed == 0:
-            folder = directory / "boltz_results_complex/predictions/complex"
             # Leave one valid complex in the first batch. Move a ring atom
             # out of bonding range in the others, including confidence rank 0.
             for i in (0, 2, 3, 4):
@@ -133,6 +133,10 @@ def test_retry_invalid_and_duplicate_predictions_without_mixing_ranks(prediction
                 xyz[-1, 0] += 1.0
                 with path.open("w") as handle:
                     app.PDBxFile.writeFile(top, xyz * unit.nanometer, handle, keepIds=True)
+        else:
+            # A changed CIF comment alone cannot turn a reused pose into an independent start.
+            duplicate = (folder / "complex_model_1.cif").read_text()
+            (folder / "complex_model_2.cif").write_text(duplicate + "\n# second batch\n")
 
     monkeypatch.setattr(boltz, "_run_boltz", faulty)
     work = tmp_path / "work"
@@ -142,7 +146,7 @@ def test_retry_invalid_and_duplicate_predictions_without_mixing_ranks(prediction
     assert len(calls) == 1
     cfg.ensemble.max_prediction_batches = 2
     models = boltz.ranked_models(cfg, work, device=1)
-    assert [(m["settings"]["seed"], m["model"]) for m in models] == [(0, 1), (1, 2)]
+    assert [(m["settings"]["seed"], m["model"]) for m in models] == [(0, 1), (1, 4)]
     report = json.loads((work / "boltz/selection.json").read_text())
     assert sum("connectivity" in r["reason"] for r in report["attempts"]) == 4
     assert any(r["reason"] == "duplicate" for r in report["attempts"])
@@ -175,7 +179,8 @@ def test_replicas_share_one_stereoisomer(prediction, tmp_path, monkeypatch):
     cfg.input.ligand_smiles = "FC(Cl)(Br)I"
 
     def place(config, inputs, path, info, out):
-        return {"ligand_isomeric_smiles": "F[C@](Cl)(Br)I" if info["model"] == 1 else "F[C@@](Cl)(Br)I"}
+        return {"ligand_isomeric_smiles": "F[C@](Cl)(Br)I" if info["model"] == 1 else "F[C@@](Cl)(Br)I",
+                "coordinates_sha256": info["sha256"]}
 
     monkeypatch.setattr(boltz, "_place", place)
     models = boltz.ranked_models(cfg, tmp_path, device=1)
