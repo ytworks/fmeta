@@ -86,3 +86,66 @@ def test_remove_bonded_residue_group_but_refuse_disconnected_or_covalent_group(t
     assert set(pocket) == {("P", "34", code) for code in "ABC"}
     assert len(info["removed_ligands"]) == 2
     assert read_structure(protein)[0].getNumResidues() == 3
+
+
+def test_whole_peptide_separate_from_protein_but_not_one_of_its_residues(tmp_path):
+    path = tmp_path / "peptide.pdb"
+    path.write_text(
+        "ATOM      1  CA  SER A   1       0.000   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      2  CA  LEU A   2       5.000   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      3  CA  GLY B   8       0.000   3.000   0.000  1.00  0.00           C\n"
+        "ATOM      4  C   GLY B   8       1.500   3.000   0.000  1.00  0.00           C\n"
+        "ATOM      5  N   ALA B   9       2.830   3.000   0.000  1.00  0.00           N\n"
+        "ATOM      6  CA  ALA B   9       4.300   3.000   0.000  1.00  0.00           C\nEND\n")
+    source = InputConfig(complex=str(path), ligand_residues=["GLY:B:8", "ALA:B:9"])
+    protein, pocket, _ = remove_ligand(source, tmp_path / "apo")
+    assert [r.name for r in read_structure(protein)[0].residues()] == ["SER", "LEU"]
+    assert pocket == [("A", "1", ""), ("A", "2", "")]
+    source.ligand_residues = ["GLY:B:8"]
+    with pytest.raises(ValueError, match="covalent"):
+        remove_ligand(source, tmp_path / "partial")
+    # Even without a recorded bond the two CAs alone do not make two free amino acids.
+    source.ligand_residues = ["SER:A:1"]
+    with pytest.raises(ValueError, match="amino acid|polymer"):
+        remove_ligand(source, tmp_path / "ambiguous")
+
+
+@pytest.mark.parametrize("suffix", [".pdb", ".cif"])
+def test_same_chain_hetero_amino_acids_without_ter(tmp_path, suffix):
+    path = tmp_path / ("same_chain" + suffix)
+    top = app.Topology()
+    chain = top.addChain("A")
+    protein = top.addResidue("ALA", chain, "1")
+    top.addAtom("CA", app.element.carbon, protein)
+    top.addAtom("C", app.element.carbon, protein)
+    for number in ("2", "3"):
+        residue = top.addResidue("GLY", chain, number)
+        top.addAtom("N", app.element.nitrogen, residue)
+        top.addAtom("CA", app.element.carbon, residue)
+        top.addAtom("C", app.element.carbon, residue)
+    xyz = np.array([[0, 0, 0], [.15, 0, 0], [.15, .3, 0], [0, .3, 0], [-.15, .3, 0],
+                    [.15, .6, 0], [0, .6, 0], [-.15, .6, 0]])
+    writer = app.PDBxFile if suffix == ".cif" else app.PDBFile
+    with path.open("w") as handle:
+        writer.writeFile(top, xyz * unit.nanometer, handle, keepIds=True)
+    lines = ["HETATM" + line[6:] if line.startswith("ATOM") and "GLY" in line else line
+             for line in path.read_text().splitlines()]
+    path.write_text("\n".join(lines) + "\n")
+    source = InputConfig(complex=str(path), ligand_residues=["GLY:A:2"])
+    _, pocket, info = remove_ligand(source, tmp_path / "apo")
+    assert pocket == [("A", "1", "")]
+    assert info["removed_ligand"]["resid"] == "2"
+    assert [r["resid"] for r in info["excluded_free_amino_acids"]] == ["3"]
+    with pytest.raises(ValueError, match="keep a free amino acid"):
+        remove_ligand(source, tmp_path / "keep", keep_hetero=["GLY"])
+    # An explicit link must survive even where OpenMM makes a spurious C-N bond.
+    if suffix == ".pdb":
+        path.write_text(path.read_text().replace("END\n", "CONECT    2    3\nEND\n"))
+    else:
+        columns = [f"ptnr{i}_label_{key}_id" for i in (1, 2) for key in ("asym", "comp", "seq", "atom")]
+        with path.open("a") as handle:
+            handle.write("loop_\n_struct_conn.id\n_struct_conn.conn_type_id\n")
+            handle.writelines(f"_struct_conn.{column}\n" for column in columns)
+            handle.write("bond1 covale A ALA 1 C A GLY 2 N\n#\n")
+    with pytest.raises(ValueError, match="covalent"):
+        remove_ligand(source, tmp_path / "linked")

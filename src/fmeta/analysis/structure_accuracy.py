@@ -16,6 +16,7 @@ from ..engine.trajectory import subset_topology
 from ..system.alignment import ca_chains, check_fit_points, matched_ca, superposition
 from ..system.imaging import make_whole
 from ..system.inputs import read_structure
+from ..system.ligand_links import LigandLinks
 from .poses import experimental_ligand, local_ligand, mappings, molecule, pose_rmsd, write_pose
 
 # Retain signed absolute changes even when relative improvement is ill-conditioned.
@@ -146,13 +147,14 @@ def _references(target_path, starts, selector, systems=None, baselines=False):
         mol = molecule(prepared, path) if len(prepared.selection.ligand) else None
         if i == 0:
             if mol is not None:
-                experimental = experimental_ligand(topology, xyz, mol, selector)
+                links = LigandLinks(topology, xyz, target_path)
+                experimental = experimental_ligand(topology, xyz, mol, selector, links=links)
             elif selector:
                 raise ValueError("a ligand selector requires a forward evaluation")
             if experimental is not None:
-                # Remove even a free amino acid's CA from the experimental protein match.
+                # No Cα belonging to the ligand or a detached hetero amino acid enters the fit.
                 target = app.Modeller(topology, xyz * unit.nanometer)
-                target.delete([experimental[0]])
+                target.delete(experimental[0] + links.detached_neighbors(experimental[0]))
                 topology, xyz = target.topology, target.positions.value_in_unit(unit.nanometer)
                 xyz = np.asarray(xyz)
             mobile = ca_chains(prepared.topology)

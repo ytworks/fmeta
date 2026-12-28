@@ -135,10 +135,12 @@ def prepare_structure(config, workdir, platform, properties, device):
     else:
         if source.protein or source.ligand or source.sequence or source.msa:
             raise ValueError("holo-to-apo takes a Holo complex and ligand selection")
-        protein, residues, provenance = inputs.remove_ligand(source, workdir / "inputs")
+        protein, residues, provenance = inputs.remove_ligand(source, workdir / "inputs",
+                                                             keep_hetero=config.system.keep_hetero)
         # A free amino acid can contribute an extra Cα to the chain being aligned.
         amino_ligand = any(r["resname"].upper() in AMINO_CODES for r in provenance["removed_ligands"])
-        reference, ligand = protein if amino_ligand else source.complex, None
+        reference = protein if amino_ligand or provenance.get("excluded_free_amino_acids") else source.complex
+        ligand = None
         if config.ensemble and config.ensemble.keep_metals:
             topology, _ = inputs.read_structure(protein)
             provenance["structural_metals"] = inputs.structural_metals(topology)

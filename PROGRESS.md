@@ -107,6 +107,13 @@ amendment); on its code b3a4a26 the GPU gates passed with both back ends and bot
 
 ## Change Log
 
+### 2026-12-28 — [amendment] Select a complete noncovalent ligand
+- What: Accept detached amino acids and connected peptides. Explicitly selected Holo
+  evaluation residues share one template and are excluded from the protein fit.
+- Why: Polymer membership cannot be inferred from a chain ID alone. Incomplete bond
+  lists can be resolved from geometry when the original edges and ligand template agree.
+- Refs: #11 review findings 4–5, FM-D19, tests/test_structure_inputs.py and test_structure_accuracy.py.
+
 ### 2026-12-28 — [amendment] Match the two metal control compositions
 - What: Selection v3 records the requested metals and other retained groups. Screen both
   compositions before preparation and keep identical, validated prediction slots. Track

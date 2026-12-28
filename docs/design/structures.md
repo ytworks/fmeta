@@ -204,9 +204,12 @@ frames and correcting chemical equivalences apply to every method.
   donor or a distance change above 0.06 nm. Without direct donors, require
   the same local anchors and clearance and record a coordination warning.
   These are geometric input screens with no energy model.
-- Reverse ligand selection can identify a free amino acid or one explicitly
-  connected set of residues. Exclude removed residues from protein alignment.
-  Reject unresolved selections and external covalent links.
+- Reverse ligand selection accepts a free amino acid or a whole connected
+  peptide. Distinguish explicit links from inferred peptide bonds across
+  a chain gap. Reject ambiguous or disconnected groups and external covalent
+  links. Exclude all selected residues from protein alignment in both directions.
+  Forward evaluation can fill missing bonds only when the resulting graph
+  agrees with recorded edges and the stereochemical ligand template.
 - Reassemble disconnected protein chains using the initial short-contact tree
   for nonperiodic pocket geometry, including the equilibrated state and
   trajectory readback. On the tested OpenMM version the outer context already

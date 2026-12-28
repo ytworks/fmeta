@@ -12,6 +12,7 @@ import openmm.app as app
 import openmm.unit as unit
 from scipy.spatial import cKDTree
 
+from .ligand_links import LigandLinks
 from .protein import (
     VARIANT_NAMES,
     ProteinInput,
@@ -23,7 +24,7 @@ from .protein import (
     scan_pdb,
     split_at_breaks,
 )
-from .selection import ION_RESIDUES, LIPID_RESIDUES, PROTEIN_RESIDUES, WATER_RESIDUES
+from .selection import PROTEIN_RESIDUES
 
 
 def _nm(positions) -> np.ndarray:
@@ -400,15 +401,20 @@ def _ligand_residue(topology, resname, chain=None, resid=None, icode=None):
     return matches[0]
 
 
-def ligand_residue(topology, selector):
-    """Resolve RESNAME:CHAIN:RESID[:ICODE], allowing an explicitly blank chain ID."""
+def ligand_fields(selector):
+    """Parse RESNAME:CHAIN:RESID[:ICODE], allowing an explicitly blank chain ID."""
     fields = [value.strip() for value in selector.split(":")]
     if len(fields) not in (3, 4) or not fields[0] or not fields[2] or (len(fields) == 4 and len(fields[3]) > 1):
         raise ValueError(f"expected RESNAME:CHAIN:RESID[:ICODE], got {selector!r}")
-    return _ligand_residue(topology, *fields)
+    fields[0] = fields[0].upper()
+    return fields
 
 
-def ligand_group(topology, source):
+def ligand_residue(topology, selector):
+    return _ligand_residue(topology, *ligand_fields(selector))
+
+
+def ligand_group(topology, source, *, links=None):
     """Select one noncovalent component, allowing internal bonds between named residues."""
     if source.ligand_residues:
         residues = [ligand_residue(topology, sel) for sel in source.ligand_residues]
@@ -417,30 +423,10 @@ def ligand_group(topology, source):
                                      source.ligand_icode)]
     else:
         raise ValueError("Holo input needs ligand_resname or ligand_residues")
-    links = {r: set() for r in residues}
-    if len(links) != len(residues):
-        raise ValueError("duplicate ligand residue")
-    for a, b in topology.bonds():
-        first, second = a.residue, b.residue
-        if (first in links) != (second in links):
-            raise ValueError("cannot remove a covalently linked ligand")
-        if first in links and first != second:
-            links[first].add(second)
-            links[second].add(first)
-    pending, seen = [residues[0]], set()
-    while pending:
-        residue = pending.pop()
-        seen.add(residue)
-        pending.extend(links[residue] - seen)
-    if len(seen) != len(residues):
-        raise ValueError("ligand residues must be connected by recorded bonds")
-    for residue in residues:
-        name = residue.name.upper()
-        if name in WATER_RESIDUES | ION_RESIDUES | LIPID_RESIDUES | {"DUM", "ACE", "NME", "NMA", "NHE", "NH2"}:
-            raise ValueError("select a noncovalent small-molecule ligand residue")
-        if name in PROTEIN_RESIDUES and any(r != residue and r.name.upper() in PROTEIN_RESIDUES
-                                             for r in residue.chain.residues()):
-            raise ValueError("only a free amino acid can be removed as a ligand")
+    if links is None:
+        xyz = read_structure(source.complex)[1] if source.complex else None
+        links = LigandLinks(topology, xyz, source.complex)
+    links.validate(residues, require_connected=True)
     return residues
 
 
@@ -460,15 +446,23 @@ def _write_without_ligand(path, topology, positions, residues, protein_path):
         writer.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
 
 
-def remove_ligand(source, out_dir, cutoff_nm=0.45) -> tuple[str, list[tuple[str, str, str]], dict]:
+def remove_ligand(source, out_dir, cutoff_nm=0.45, *, keep_hetero=()) -> tuple[str, list[tuple[str, str, str]], dict]:
     """Record the Holo pocket before removing one noncovalent ligand. No ligand force field is needed."""
     if not source.complex:
         raise ValueError("Holo input requires a complex")
     path = Path(source.complex)
     topology, positions = read_structure(path)
-    residues = ligand_group(topology, source)
+    links = LigandLinks(topology, positions, path)
+    residues = ligand_group(topology, source, links=links)
+    # Other detached hetero amino acids would become protein chains on a write/read round trip.
+    # Keep them separate from the selected ligand in the provenance and omit them from the receptor.
+    excluded = links.detached_neighbors(residues)
+    keep = {name.strip().upper() for name in keep_hetero}
+    if any(r.name.upper() in keep for r in excluded):
+        raise ValueError("cannot keep a free amino acid as a hetero component of the protein model")
+    omitted = set(residues + excluded)
     heavy = [a.index for r in residues for a in r.atoms() if a.element and a.element.symbol != "H"]
-    protein = [a for a in topology.atoms() if a.residue not in residues and a.residue.name.upper() in PROTEIN_RESIDUES
+    protein = [a for a in topology.atoms() if a.residue not in omitted and a.residue.name.upper() in PROTEIN_RESIDUES
                and a.element and a.element.symbol != "H"]
     if not heavy or not protein:
         raise ValueError("the complex needs protein and ligand heavy atoms")
@@ -482,13 +476,18 @@ def remove_ligand(source, out_dir, cutoff_nm=0.45) -> tuple[str, list[tuple[str,
     if not pocket:
         raise ValueError(f"the selected ligand has no protein contacts within {cutoff_nm} nm")
     protein_path = Path(out_dir) / ("protein.pdb" if path.suffix.lower() in (".pdb", ".ent") else "protein.cif")
-    removed = [dict(resname=r.name, chain=r.chain.id.strip(), resid=r.id.strip(), icode=r.insertionCode.strip())
-               for r in residues]
+
+    def identity(r):
+        return dict(resname=r.name, chain=r.chain.id.strip(), resid=r.id.strip(), icode=r.insertionCode.strip())
+
+    removed = [identity(r) for r in residues]
     metadata = dict(reference_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), removed_ligands=removed,
                     pocket_cutoff_nm=cutoff_nm, pocket_residues=pocket)
     if len(removed) == 1:
         metadata["removed_ligand"] = removed[0]
-    _write_without_ligand(path, topology, positions, residues, protein_path)
+    if excluded:
+        metadata["excluded_free_amino_acids"] = [identity(r) for r in excluded]
+    _write_without_ligand(path, topology, positions, residues + excluded, protein_path)
     return str(protein_path), pocket, metadata
 
 

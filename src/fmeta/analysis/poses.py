@@ -90,19 +90,22 @@ def local_ligand(ligand, pocket, box):
     return ligand + (images[np.argmin(np.sum(images * images, axis=1))] - offset)
 
 
-def experimental_ligand(topology, xyz, template, selector):
+def experimental_ligand(topology, xyz, template, selector, *, links=None):
     """Identify the experimental ligand after selection. Keep its observed positions."""
     from rdkit import Chem
     from rdkit.Chem import AllChem, rdDetermineBonds
 
+    from ..config import normalize_evaluation_ligand
     from ..system.inputs import ligand_residue
+    from ..system.ligand_links import LigandLinks
     from ..system.selection import ION_RESIDUES, LIPID_RESIDUES, PROTEIN_RESIDUES, WATER_RESIDUES
 
     def heavy(residue):
         return [a for a in residue.atoms() if a.element and a.element.symbol != "H"]
 
-    if selector:
-        residue = ligand_residue(topology, selector)
+    if selector is not None:
+        names = normalize_evaluation_ligand(selector)
+        residues = [ligand_residue(topology, s) for s in ([names] if isinstance(names, str) else names)]
     else:
         skip = PROTEIN_RESIDUES | ION_RESIDUES | LIPID_RESIDUES | WATER_RESIDUES
         elements = sorted(a.GetSymbol() for a in template.GetAtoms())
@@ -112,9 +115,14 @@ def experimental_ligand(topology, xyz, template, selector):
             return None
         if len(candidates) > 1:
             raise ValueError("ambiguous experimental ligand, select RESNAME:CHAIN:RESID[:ICODE]")
-        residue, = candidates
+        residues = candidates
 
-    atoms = heavy(residue)
+    links = links or LigandLinks(topology, xyz)
+    links.validate(residues, require_connected=False)
+    atoms = [a for r in residues for a in heavy(r)]
+    mismatch = "experimental ligand and Boltz ligand have different connectivity"
+    if len(atoms) != template.GetNumAtoms() or any(not heavy(r) for r in residues):
+        raise ValueError(mismatch)
     indices = {a.index: i for i, a in enumerate(atoms)}
     positions = xyz[list(indices)]
     graph = Chem.RWMol()
@@ -123,14 +131,23 @@ def experimental_ligand(topology, xyz, template, selector):
         index = graph.AddAtom(Chem.Atom(atom.element.symbol))
         conf.SetAtomPosition(index, tuple(pos * 10.0))
     graph.AddConformer(conf)
-    for a, b in topology.bonds():
-        if a.index in indices and b.index in indices:
-            graph.AddBond(indices[a.index], indices[b.index], Chem.BondType.SINGLE)
-    if not graph.GetNumBonds():
+    recorded = {tuple(sorted((indices[a.index], indices[b.index]))) for a, b in links.bonds
+                if a.index in indices and b.index in indices}
+    if len(recorded) < template.GetNumBonds():
+        # A partial CONECT list is still evidence. Infer only on the selected heavy
+        # atoms, and never replace any stated edge with an incompatible assignment.
         rdDetermineBonds.DetermineConnectivity(graph)
-    if graph.GetNumAtoms() != template.GetNumAtoms() or graph.GetNumBonds() != template.GetNumBonds():
-        raise ValueError("experimental ligand and Boltz ligand have different connectivity")
-    mol = AllChem.AssignBondOrdersFromTemplate(template, graph.GetMol())
+        if any(graph.GetBondBetweenAtoms(i, j) is None for i, j in recorded):
+            raise ValueError(mismatch)
+    else:
+        for i, j in sorted(recorded):
+            graph.AddBond(i, j, Chem.BondType.SINGLE)
+    if graph.GetNumBonds() != template.GetNumBonds() or len(Chem.GetMolFrags(graph)) != 1:
+        raise ValueError(mismatch)
+    try:
+        mol = AllChem.AssignBondOrdersFromTemplate(template, graph.GetMol())
+    except ValueError as error:
+        raise ValueError(mismatch) from error
     for atom in mol.GetAtoms():
         atom.SetNoImplicit(False)
         atom.SetNumRadicalElectrons(0)
@@ -138,7 +155,7 @@ def experimental_ligand(topology, xyz, template, selector):
     Chem.RemoveStereochemistry(mol)
     Chem.AssignStereochemistryFrom3D(mol)
     mappings(mol, template)
-    return residue, mol, positions
+    return residues, mol, positions
 
 
 def write_pose(path, template, positions):

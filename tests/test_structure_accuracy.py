@@ -9,10 +9,12 @@ import openmm.app as app
 import openmm.unit as unit
 import pytest
 
+from fmeta.analysis.poses import experimental_ligand
 from fmeta.analysis.structure_accuracy import evaluate, publish_poses, score_frames
 from fmeta.config import Config
 from fmeta.funnel.validate import FunnelReport
 from fmeta.system.builder import Prepared
+from fmeta.system.inputs import read_structure
 from fmeta.system.selection import classify
 from fmeta.system.structure import _spec
 from fmeta.workflow import save_prepared
@@ -161,3 +163,45 @@ def test_forward_raw_pose_and_publication_in_protein_frame(tmp_path, monkeypatch
     scores = score_frames(target, [path], [XYZ, XYZ], ligands=[bad, native[::-1]])
     np.testing.assert_allclose(scores["ligand_rmsd_nm"], [.35, 0], atol=1e-8)
     json.dumps(result, allow_nan=False)
+
+
+def test_partial_conect_can_be_completed_but_not_contradicted(tmp_path):
+    chem = pytest.importorskip("rdkit.Chem")
+    target = tmp_path / "partial.pdb"
+    atoms = ("HETATM    1  C1  LIG L   1       0.000   0.000   0.000  1.00  0.00           C\n"
+             "HETATM    2  C2  LIG L   1       1.530   0.000   0.000  1.00  0.00           C\n"
+             "HETATM    3  O3  LIG L   1       2.000   1.340   0.000  1.00  0.00           O\n")
+    template = chem.MolFromSmiles("CCO")
+    target.write_text(atoms + "CONECT    1    2\nEND\n")
+    _, ligand, pose = experimental_ligand(*read_structure(target), template, None)
+    assert chem.MolToSmiles(ligand) == "CCO"
+    np.testing.assert_allclose(pose, [[0, 0, 0], [.153, 0, 0], [.2, .134, 0]])
+    target.write_text(atoms + "CONECT    1    3\nEND\n")
+    with pytest.raises(ValueError, match="connectivity"):
+        experimental_ligand(*read_structure(target), template, "LIG:L:1")
+
+
+def test_multi_residue_evaluation_excludes_all_selected_ca_atoms(tmp_path):
+    chem = pytest.importorskip("rdkit.Chem")
+    target = tmp_path / "group.pdb"
+    top = _topology()
+    chain = top.addChain("L")
+    for name, number in (("ALA", "1"), ("GLY", "2")):
+        top.addAtom("CA", app.element.carbon, top.addResidue(name, chain, number))
+    pose = np.array([[.075, 0., 0.], [-.075, 0., 0.]])
+    with target.open("w") as handle:
+        app.PDBFile.writeFile(top, np.vstack([XYZ, pose]) * unit.nanometer, handle, keepIds=True)
+    config = Config.from_dict(dict(task="apo-to-holo", ensemble=True, evaluation=str(target),
+                                   evaluation_ligand=["GLY:L:2", "ALA:L:1"]))
+    config.save(tmp_path / "config.yaml")
+    selector = Config.load(tmp_path / "config.yaml").evaluation_ligand
+    assert selector == ["ALA:L:1", "GLY:L:2"]
+    # The simulation uses a distinct ligand residue, the experimental target two amino-acid labels.
+    for residue in list(top.residues())[4:]:
+        residue.name = "LIG"
+    meta = dict(fit_atoms=list(range(4)), reference_xyz_nm=XYZ.tolist(), pocket_atoms=[0],
+                ligand_molblock=chem.MolToMolBlock(chem.MolFromSmiles("CC")))
+    system = Prepared(top, mm.System(), np.vstack([XYZ, pose]), None, classify(top, [4, 5]),
+                      FunnelReport(), None, False, meta=meta)
+    scores = score_frames(target, [tmp_path], [XYZ], ligand_selector=selector, ligands=[pose], systems=[system])
+    assert scores["ligand_rmsd_nm"][0] == pytest.approx(0)

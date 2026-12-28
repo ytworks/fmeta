@@ -51,8 +51,11 @@ reverse command runs offline without Boltz-2. See the [worked input examples](..
   by chain and residue number. For a single connected group replace these fields
   with `input.ligand_residues: ["GLC:B:1", "GLC:B:2"]` or repeat
   `--ligand-residue NAME:CHAIN:RESID[:ICODE]`. Record inter-residue bonds in
-  the input. External covalent bonds, polymer segments and disconnected groups
-  are rejected. The initial contacts
+  the input. A whole detached peptide is allowed. External covalent bonds,
+  partial polymer segments and disconnected groups are rejected. For an
+  amino-acid ligand, other free hetero amino acids on that chain are excluded
+  from the protein and listed in `excluded_free_amino_acids`. Keeping those
+  neighbours via `system.keep_hetero` is unsupported. The initial contacts
   define the pocket before ligand removal. This task needs no SMILES, sequence
   or MSA. Optional `input.pocket_groups` holds four lists of
   Cα selectors like `A:101` or `B:47A` (insertion code A), paired in order.
@@ -140,7 +143,12 @@ sampling plan. The target is read after ranking and compared with the input,
 starting models, equilibrated structures and exports. For forward ensembles,
 `rank_XX.sdf` and its digest link the ligand to the protein and frame. To
 select an experimental ligand explicitly use `--evaluate-ligand BEN:A:1`
-or `evaluation_ligand`. Without a match, automatic evaluation can report
+or `evaluation_ligand`. For one multi-residue ligand, repeat the flag or
+set `evaluation_ligand: ["GLC:B:1", "GLC:B:2"]`. Evaluation may complete
+partial CONECT records using heavy-atom coordinates only if all recorded
+bonds, template connectivity and stereochemistry agree. All selected
+residues are excluded from protein alignment. Without an explicit
+selector or a unique match, automatic evaluation can report
 protein errors alone. The input target is never used to choose predictions.
 
 Both directional commands and `export` support these analysis options.

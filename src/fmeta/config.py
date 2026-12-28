@@ -28,6 +28,21 @@ PRESETS = ("soluble", "membrane")
 TASKS = ("apo-to-holo", "holo-to-apo", "binding")
 
 
+def normalize_evaluation_ligand(value) -> str | list[str] | None:
+    """Use one stable identity for a residue group, retaining the scalar form for one residue."""
+    if value is None:
+        return None
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, list) or not items or not all(isinstance(item, str) for item in items):
+        raise ValueError("evaluation_ligand requires one selector or a nonempty list of selectors")
+    from .system.inputs import ligand_fields
+
+    selectors = sorted(":".join(ligand_fields(item)) for item in items)
+    if len(set(selectors)) != len(selectors):
+        raise ValueError("duplicate ligand residue in evaluation_ligand")
+    return selectors[0] if len(selectors) == 1 else selectors
+
+
 def preset_text(name, task="binding") -> str:
     """The preset ``name`` as it is packaged: a full configuration with units and explanations."""
     if name not in PRESETS:
@@ -154,7 +169,7 @@ class Config:
     task: str = "binding"
     ensemble: Optional[EnsembleSettings] = None
     evaluation: Optional[str] = None       # held-out structure, opened only after selection
-    evaluation_ligand: Optional[str] = None  # independent selector in the evaluation structure
+    evaluation_ligand: str | list[str] | None = None  # one ligand in the evaluation structure
 
     def __post_init__(self):
         if self.task not in TASKS:
@@ -166,9 +181,9 @@ class Config:
                 raise ValueError("input.ligand_residues requires a nonempty list for holo-to-apo")
             if any(getattr(self.input, f"ligand_{k}") is not None for k in ("resname", "chain", "resid", "icode")):
                 raise ValueError("do not mix ligand_residues with single-residue selection")
-        if self.evaluation_ligand is not None and (not self.evaluation or self.task != "apo-to-holo"
-                                                   or not isinstance(self.evaluation_ligand, str)):
+        if self.evaluation_ligand is not None and (not self.evaluation or self.task != "apo-to-holo"):
             raise ValueError("evaluation_ligand requires an apo-to-holo evaluation target")
+        self.evaluation_ligand = normalize_evaluation_ligand(self.evaluation_ligand)
         if self.ensemble is not None:
             if self.task == "binding" or self.run.walkers != 1 or self.metad.bias_factor is None:
                 raise ValueError("ensemble requires a structure task and independent WT replicas (walkers: 1)")

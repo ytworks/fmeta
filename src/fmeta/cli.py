@@ -149,8 +149,8 @@ def _selection_options(parser):
     parser.add_argument("--shortlist", choices=("wt", "opening"), default="wt")
     parser.add_argument("--selector", choices=("wt", "crosswt"), default="wt")
     parser.add_argument("--evaluate", metavar="PDB", help="compare against a held-out target after selection")
-    parser.add_argument("--evaluate-ligand", metavar="NAME:CHAIN:RESID[:ICODE]",
-                        help="ligand in the held-out Holo complex")
+    parser.add_argument("--evaluate-ligand", action="append", metavar="NAME:CHAIN:RESID[:ICODE]",
+                        help="ligand in the held-out Holo complex (repeat for one connected group)")
 
 
 def _selection(args):
